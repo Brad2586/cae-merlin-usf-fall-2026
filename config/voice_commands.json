@@ -1,17 +1,6 @@
 {
   "commands": [
     {
-      "name": "Engine 5 fire",
-      "phrases": [
-        "activate engine 5 fire",
-        "engine 5 fire",
-        "trigger engine 5 fire",
-        "engine 5 fire malfunction"
-      ],
-      "variable": "MALF_IF.TOGGLE_REQ",
-      "value": 335
-    },
-    {
       "name": "Activate Engine 6 Fire",
       "phrases": [
         "Activate Engine 6 Fire",
@@ -21,6 +10,25 @@
       ],
       "variable": "MALF_IF.TOGGLE_REQ",
       "value": 336
+    },
+    {
+      "name": "Activate Engine 8 Malfunction",
+      "phrases": [
+        "activate engine 8 malfunction",
+        "engine 8 malfunction",
+        "malfunction engine 8"
+      ],
+      "variable": "MALF_IF.TOGGLE_REQ",
+      "value": 338
+    },
+    {
+      "name": "Activate Engine 5 Malfunction",
+      "phrases": [
+        "activate engine 5 malfunction",
+        "engine 5 malfunction"
+      ],
+      "variable": "MALF_IF.TOGGLE_REQ",
+      "value": 335
     }
   ]
 }

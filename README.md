@@ -247,6 +247,9 @@ Reconnect behavior is configured in the `communication` block of
 
 ## Add a Custom Voice Command
 
+Full walkthrough (interactive + flags, arrays, validation, checklist):
+[`DOCS/command_generator_tutorial.md`](../DOCS/command_generator_tutorial.md).
+
 Run the interactive generator from the project root:
 
 ```bash
