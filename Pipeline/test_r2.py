@@ -74,6 +74,7 @@ def test_set_variable_if_changed():
 
         def set_variable(self, list_type, var_index, value, dimensions=None):
             self.set_calls.append((list_type, var_index, value, dimensions))
+            self.current_value = value
 
     host_dict = {
         "TEST_VARIABLE": {
@@ -201,26 +202,24 @@ def test_set_acknowledgment():
     # Test 1: Host sends a valid, zero-length acknowledgment.
     client = CommunicationClient()
     client.sock = FakeSocket(b"\x4b\x00\x00\x00" + struct.pack("<I", 0))
+    client._connected.set()
 
     client.set_variable(0, 1, struct.pack("<i", 5))
 
     assert len(client.sock.sent) == 1
     assert client.sock.sent[0][0] == 0x53
     assert not client.sock.closed
-    assert client.sock.timeout is None
+    assert client.sock.timeout == client.io_timeout
 
     # Test 2: Host closes without sending an acknowledgment.
     client2 = CommunicationClient()
     client2.sock = FakeSocket(b"")
+    client2._connected.set()
 
-    try:
-        client2.set_variable(0, 1, struct.pack("<i", 5))
-        raise AssertionError("Expected ConnectionError")
-    except ConnectionError:
-        pass
-
-    assert client2.sock.closed
-    assert client2.running is False
+    # Optional ACK absence is not success or failure by itself; the parser
+    # performs a fresh Q/U verification before reporting success.
+    client2.set_variable(0, 1, struct.pack("<i", 5))
+    assert not client2.sock.closed
 
     print("R2 SET acknowledgment tests passed!")
 
@@ -228,6 +227,14 @@ def test_fire_sets_flameout_and_malfunction_sets_toggle():
     class RecordingClient:
         def __init__(self):
             self.calls = []
+            self.values = {
+                "MALF.FLAME_OUT": b"\x00\x00\x00\x00",
+                "MALF_IF.TOGGLE_REQ": (0).to_bytes(4, "little", signed=True),
+            }
+
+        def request_update(self, list_type, variables):
+            name = variables[0]["name"]
+            return {name: {"value": self.values[name]}}
 
         def set_variable(self, list_type, var_index, value, dimensions=None):
             self.calls.append({
@@ -236,10 +243,20 @@ def test_fire_sets_flameout_and_malfunction_sets_toggle():
                 "value": value,
                 "dimensions": dimensions,
             })
+            if var_index == 4:
+                updated = bytearray(self.values["MALF.FLAME_OUT"])
+                updated[(dimensions or [0])[0]] = value[0]
+                self.values["MALF.FLAME_OUT"] = bytes(updated)
+            else:
+                self.values["MALF_IF.TOGGLE_REQ"] = value
 
     class SilentTTS:
         def say(self, message, priority="normal"):
             pass
+
+    class ConfirmingAudio:
+        def listen_for_reply(self, timeout=5.0):
+            return "confirm"
 
     client = RecordingClient()
     parser = LLMOutputParser(
@@ -263,7 +280,7 @@ def test_fire_sets_flameout_and_malfunction_sets_toggle():
             },
         },
         llm=None,
-        audio_pipeline=None,
+        audio_pipeline=ConfirmingAudio(),
         tts=SilentTTS(),
         exit_handler=None,
         mappings=[
@@ -274,6 +291,8 @@ def test_fire_sets_flameout_and_malfunction_sets_toggle():
                 "value": 1,
                 "index": 0,
                 "time": None,
+                "command_name": "Activate Engine 1 Fire Malfunction",
+                "critical": True,
             },
             {
                 "alias": "ENGINE_1_MALF",
@@ -282,6 +301,8 @@ def test_fire_sets_flameout_and_malfunction_sets_toggle():
                 "value": 331,
                 "index": None,
                 "time": None,
+                "command_name": "Activate Engine 1 Malfunction",
+                "critical": True,
             },
         ],
     )

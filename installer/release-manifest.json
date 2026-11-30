@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "artifacts": [],
+  "release_status": "development-placeholder",
+  "note": "The release build must replace this with embedded, release-recorded artifact sizes and SHA-256 digests."
+}

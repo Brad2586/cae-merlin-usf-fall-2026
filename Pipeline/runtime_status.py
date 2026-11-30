@@ -11,6 +11,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from config.config import get_logging_settings
+
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_STATUS_PATH = PROJECT_ROOT / "Logs" / "runtime_status.json"
@@ -34,6 +36,8 @@ class RuntimeStatus:
             "active_model": "unknown",
             "last_transcription": "",
             "last_command": "",
+            "last_command_id": "",
+            "last_outcome": "",
             "message": "",
             "updated_at": _now(),
             "requested_changes": [],
@@ -56,13 +60,17 @@ class RuntimeStatus:
 
     def update(self, **values: Any) -> None:
         with self._lock:
+            if not get_logging_settings().get("retain_transcripts", False):
+                values.pop("last_transcription", None)
             self._data.update(values)
             self._write()
 
     def record_command(self, transcription: str, command_source: str) -> None:
         with self._lock:
-            self._data["last_transcription"] = transcription
+            if get_logging_settings().get("retain_transcripts", False):
+                self._data["last_transcription"] = transcription
             self._data["last_command"] = command_source
+            self._data["last_command_id"] = command_source
             self._write()
 
     def record_change(

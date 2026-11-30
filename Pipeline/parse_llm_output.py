@@ -3,6 +3,7 @@ import re
 import struct
 import time
 from logger import log
+from command_control import UndoBuffer
 
 class LLMOutputParser:
     def __init__(
@@ -16,6 +17,8 @@ class LLMOutputParser:
         mappings=None,
         alias_to_name=None,
         status_store=None,
+        confidence_threshold=0.60,
+        undo_window_seconds=30.0,
     ):
         self.communication_client = communication_client
         self.host_dict = host_dict
@@ -24,10 +27,52 @@ class LLMOutputParser:
         self.tts = tts
         self.exit_handler = exit_handler
         self.status_store = status_store
+        self.confidence_threshold = float(confidence_threshold)
+        self.undo_buffer = UndoBuffer(undo_window_seconds)
+        self.session_generation = 0
 
         # Mapping-related
         self.mappings = mappings or []       # list of mapping dicts
         self.alias_to_name = alias_to_name or {}  # alias -> canonical name
+
+    def read_host_value(self, var_name, dimensions=None):
+        """Return a fresh scalar/array-element value, or None on any read error."""
+        if var_name not in self.host_dict:
+            return None
+        var_meta = self.host_dict[var_name]
+        num_dims = int(var_meta.get("num_dims", 0) or 0)
+        sizes = list(var_meta.get("dimensions", []))
+        indices = list(dimensions or [])
+        if num_dims != len(indices) or num_dims != len(sizes):
+            return None
+        if any(not isinstance(index, int) or not 0 <= index < size
+               for index, size in zip(indices, sizes)):
+            return None
+        variables = [{
+            "name": var_name, "index": var_meta["index"],
+            "type": var_meta["type"], "num_dims": num_dims,
+            "dimensions": sizes,
+        }]
+        try:
+            updates = self.communication_client.request_update(
+                var_meta["list_type"], variables
+            )
+            current_bytes = updates[var_name]["value"]
+            if num_dims:
+                total_elements = 1
+                for size in sizes:
+                    total_elements *= size
+                if total_elements <= 0 or len(current_bytes) % total_elements:
+                    return None
+                element_size = len(current_bytes) // total_elements
+                flat_index = 0
+                for index, size in zip(indices, sizes):
+                    flat_index = flat_index * size + index
+                start = flat_index * element_size
+                return current_bytes[start:start + element_size]
+            return current_bytes
+        except (OSError, ValueError, IndexError, KeyError, TypeError):
+            return None
 
     def check_host_value(self, var_name, desired_bytes, dimensions=None):
         """
@@ -35,74 +80,13 @@ class LLMOutputParser:
 
         Supports scalar variables and indexed arrays.
         """
-        var_meta = self.host_dict[var_name]
-        num_dims = int(var_meta.get("num_dims", 0) or 0)
-        sizes = list(var_meta.get("dimensions", []))
-        indices = list(dimensions or [])
-
-        variables = [{
-            "name": var_name,
-            "index": var_meta["index"],
-            "type": var_meta["type"],
-            "num_dims": num_dims,
-            "dimensions": sizes
-        }]
-
-        # Validate dimensions before contacting the host.
-        if num_dims != len(indices):
+        current_bytes = self.read_host_value(var_name, dimensions)
+        if current_bytes is None or len(current_bytes) != len(desired_bytes):
             return "unknown"
-
-        if num_dims != len(sizes):
-            return "unknown"
-
-        for index, size in zip(indices, sizes):
-            if not isinstance(index, int) or not (0 <= index < size):
-                return "unknown"
-
-        try:
-            updates = self.communication_client.request_update(
-                var_meta["list_type"], variables
-            )
-
-            if var_name not in updates:
-                return "unknown"
-
-            current_bytes = updates[var_name]["value"]
-
-            if num_dims > 0:
-                element_size = len(desired_bytes)
-                total_elements = 1
-
-                for size in sizes:
-                    total_elements *= size
-
-                if len(current_bytes) != total_elements * element_size:
-                    return "unknown"
-
-                # Row-major element offset.
-                flat_index = 0
-                for index, size in zip(indices, sizes):
-                    flat_index = flat_index * size + index
-
-                start = flat_index * element_size
-                current_bytes = current_bytes[
-                    start:start + element_size
-                ]
-
-            elif len(current_bytes) != len(desired_bytes):
-                return "unknown"
-
-            return (
-                "same" if current_bytes == desired_bytes
-                else "different"
-            )
-
-        except (OSError, ValueError, IndexError, KeyError, TypeError) as e:
-            print(f"[R2] Failed to read {var_name}: {e}")
-            return "unknown"
+        return "same" if current_bytes == desired_bytes else "different"
 
     def set_variable_if_changed(
-        self, var_name, desired_bytes, dimensions=None
+        self, var_name, desired_bytes, dimensions=None, delay=0.0
     ):
         """
         R2: Only send a SET command if the host value differs.
@@ -112,10 +96,11 @@ class LLMOutputParser:
             "sent"    - SET command issued
             "failed"  - Unable to verify or send
         """
-        result = self.check_host_value(
-            var_name,
-            desired_bytes,
-            dimensions=dimensions
+        previous_value = self.read_host_value(var_name, dimensions)
+        result = (
+            "unknown" if previous_value is None
+            else "same" if previous_value == desired_bytes
+            else "different"
         )
 
         print(f"[R2 LIVE] {var_name}: comparison={result}")
@@ -129,6 +114,8 @@ class LLMOutputParser:
         meta = self.host_dict[var_name]
 
         try:
+            if delay:
+                time.sleep(float(delay))
             self.communication_client.set_variable(
                 meta["list_type"],
                 meta["index"],
@@ -137,7 +124,15 @@ class LLMOutputParser:
             )
         except (OSError, ConnectionError):
             return "failed"
-
+        verified = self.read_host_value(var_name, dimensions)
+        if verified != desired_bytes:
+            log("[VERIFY_UNKNOWN]", f"{var_name} did not verify after write")
+            return "failed"
+        self.undo_buffer.remember(
+            var_name, previous_value, desired_bytes, list(dimensions or []),
+            getattr(self.communication_client, "session_generation", self.session_generation),
+        )
+        log("[VERIFY_OK]", f"{var_name} matched requested value")
         return "sent"
 
     # ------------------------------------------------------------------
@@ -191,7 +186,8 @@ class LLMOutputParser:
     # ------------------------------------------------------------------
 
     def _say(self, message, priority="normal"):
-        self.tts.say(message, priority=priority)
+        if self.tts is not None:
+            self.tts.say(message, priority=priority)
 
     def _record_change(self, variable, value, common_name):
         if self.status_store is None:
@@ -204,6 +200,59 @@ class LLMOutputParser:
             )
         except OSError as exc:
             log("[STATUS]", f"Unable to record requested change: {exc}")
+
+    def _confirm_critical(self, description):
+        self._say(f"Confirm critical command: {description}", priority="critical")
+        if self.audio_pipeline is None:
+            return False
+        try:
+            if hasattr(self.audio_pipeline, "listen_for_reply"):
+                reply = self.audio_pipeline.listen_for_reply(timeout=5.0)
+            else:
+                reply = self.audio_pipeline.listen_and_transcribe()
+        except (OSError, RuntimeError):
+            return False
+        accepted = str(reply).strip().casefold() in {"confirm", "yes"}
+        if not accepted:
+            self._say("Command cancelled.", priority="critical")
+        return accepted
+
+    def undo_last(self):
+        """Restore the verified most-recent value when it is still eligible."""
+        record = self.undo_buffer.latest
+        if record is None:
+            self._say("There is no eligible change to undo.", priority="critical")
+            return False
+        current = self.read_host_value(record.variable, list(record.dimensions))
+        eligible = (
+            self.undo_buffer.eligible(
+                current,
+                getattr(self.communication_client, "session_generation", self.session_generation),
+            )
+            if current is not None else None
+        )
+        if eligible is None:
+            self._say(
+                "The last change cannot be safely undone because it expired or the simulator state changed.",
+                priority="critical",
+            )
+            return False
+        meta = self.host_dict[eligible.variable]
+        try:
+            self.communication_client.set_variable(
+                meta["list_type"], meta["index"], eligible.previous_value,
+                dimensions=list(eligible.dimensions),
+            )
+        except (OSError, ConnectionError):
+            self._say("Unable to undo while the simulator is disconnected.", priority="critical")
+            return False
+        if self.read_host_value(eligible.variable, list(eligible.dimensions)) != eligible.previous_value:
+            self._say("The undo outcome could not be verified.", priority="critical")
+            return False
+        self.undo_buffer.clear()
+        log("[UNDO]", f"Restored {eligible.variable}")
+        self._say("The last change was undone.", priority="normal")
+        return True
 
     def send_variable_updates(self, pairs, list_type=1):
         """
@@ -235,13 +284,26 @@ class LLMOutputParser:
             self._say("Not enough tokens or json didn't generate properly", priority="critical")
             return False
 
-        data = json.loads(match.group())
+        try:
+            data = json.loads(match.group())
+        except json.JSONDecodeError:
+            log("[JSON_ERROR]", "Malformed command JSON")
+            self._say("I could not understand that command.", priority="critical")
+            return False
         command_type = data.get("Type")
 
         match command_type:
             case "command":
+                confidence = float(data.get("confidence", 1.0))
+                if confidence < self.confidence_threshold:
+                    log("[LOW_CONFIDENCE]", f"Rejected confidence={confidence:.3f}")
+                    self._say("I did not catch that. Please repeat.", priority="critical")
+                    return False
                 keys = data.get("parameters_keys", [])
                 values = data.get("parameters_values", [])
+                if not keys or len(keys) != len(values):
+                    self._say("Command incomplete: a variable or value is missing.", priority="critical")
+                    return False
                 meta_list = data.get("parameters_meta", []) or []
 
                 key_to_indices: dict[str, list[int] | None] = {}
@@ -284,12 +346,22 @@ class LLMOutputParser:
                         except Exception:
                             continue
 
+                if not all_pairs:
+                    self._say(
+                        "Command rejected because no supported variable could be resolved.",
+                        priority="critical",
+                    )
+                    return False
+
                 set_count = 0
                 for alias_key, base_name, value, indices in all_pairs:
-                    if self.set_llm_variable(base_name, value, indices=indices, alias_name=alias_key):
-                        set_count += 1
-
-                return True
+                    if not self.set_llm_variable(
+                        base_name, value, indices=indices, alias_name=alias_key
+                    ):
+                        log("[MULTI_STOP]", f"Stopped after {set_count} completed action(s)")
+                        return False
+                    set_count += 1
+                return set_count == len(all_pairs)
 
             case "clarification":
                 # Accumulate known params but don't send yet
@@ -503,10 +575,16 @@ class LLMOutputParser:
             malf_value = m["value"]         # e.g. 331
             idx = m["index"]                # e.g. 0 (array index) or None
             delay = m.get("time")           # e.g. 0.3, or None
+            critical = bool(m.get("critical")) or bool(
+                re.search(r"(malf|fail|fire|emer)", m.get("command_name", ""), re.I)
+            )
 
             if target_var not in self.host_dict:
                 log("[VARIABLE_ERROR]", f"{target_var} not found in dictionary")
                 self._say(f"{target_var} not found in dictionary", priority="critical")
+                return False
+
+            if critical and not self._confirm_critical(m.get("command_name") or target_var):
                 return False
 
             var_meta    = self.host_dict[target_var]
@@ -546,13 +624,14 @@ class LLMOutputParser:
 
             # Check Before Set
             result = self.set_variable_if_changed(
-                var_name,
+                target_var,
                 value_bytes,
-                dimensions=index_list
+                dimensions=index_list,
+                delay=delay or 0.0,
             )
 
             if result == "skipped":
-                log("[R2]", f"Skipped {var_name}: already at requested value")
+                log("[R2]", f"Skipped {target_var}: already at requested value")
                 self._say(
                     f"{common_name} is already set to {value}",
                     priority="bulk"
@@ -560,45 +639,16 @@ class LLMOutputParser:
                 return True
 
             if result == "failed":
-                log("[R2]", f"Unable to verify or set {var_name}")
+                log("[R2]", f"Unable to verify or set {target_var}")
                 self._say(
                     f"Unable to verify or set {common_name}",
                     priority="critical"
                 )
                 return False
 
-            # Send mapped value
-            try:
-                self.communication_client.set_variable(
-                    list_type,
-                    var_index,
-                    dimensions=index_list,
-                    value=value_bytes,
-                )
-            except TypeError:
-                # client without dimensions parameter
-                try:
-                    self.communication_client.set_variable(
-                        list_type,
-                        var_index,
-                        value=value_bytes,
-                    )
-                except (OSError, ConnectionAbortedError) as e:
-                    log("[SOCKET_ERROR]", f"Set {target_var} failed: {e}")
-                    self._say("Lost connection to simulator while setting a malfunction.", priority="critical")
-                    return False
-            except (OSError, ConnectionAbortedError) as e:
-                log("[SOCKET_ERROR]", f"Set {target_var} failed: {e}")
-                self._say("Lost connection to simulator while setting a malfunction.", priority="critical")
-                return False
-
             log("[SET_VARIABLE]", f"Mapped command: Set {target_var} (type_code={type_code}) to {malf_value}")
             self._record_change(target_var, malf_value, common_name)
             self._say(f"Set {common_name} to mapped value {malf_value}", priority="bulk")
-
-            # Optional time delay for this mapped command, if configured in mappings file
-            if delay is not None and delay > 0:
-                time.sleep(delay)
 
             return True
 
@@ -734,13 +784,13 @@ class LLMOutputParser:
                 self._say(f"Invalid index specification for {common_name}", priority="critical")
                 return False
 
-        # If this is an array variable but no indices were provided, log a warning
-        # and fall back to indexing the first element only.
+        # Array commands without an explicit index are ambiguous and unsafe.
         index_list = []
         if num_dims > 0:
             if indices is None or len(indices) == 0:
-                log("[INDEX_WARNING]", f"No indices specified for array variable {var_name}; defaulting to [0]")
-                indices = [0]
+                log("[INDEX_ERROR]", f"No indices specified for array variable {var_name}")
+                self._say(f"An index is required for {common_name}", priority="critical")
+                return False
 
             # Clamp or validate indices against declared dimensions
             for dim_idx, idx in enumerate(indices):

@@ -18,10 +18,13 @@ if project_root not in sys.path:
 
 try:
     from config.load_paths import load_paths
+    from config.config import get_logging_settings
 except ImportError:
     # Fallback to empty paths dict if import fails for any reason
     def load_paths():
         return {}
+    def get_logging_settings():
+        return {"retain_transcripts": False}
 
 # Generate a unique run-time string for the filename
 _run_time_str = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
@@ -59,6 +62,10 @@ def log(str1: str, str2: str, exec_time: float = None):
     - exec_time (optional): The execution time of the process, if applicable.
     """
     file_path = _init_logger()
+    sensitive_tags = ("TRANSCRIPTION", "LLM_OUTPUT")
+    if any(tag in str(str1).upper() for tag in sensitive_tags):
+        if not get_logging_settings().get("retain_transcripts", False):
+            str2 = "<redacted; transcript retention disabled>"
     time_str = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     if exec_time is not None:
         log_entry = f"[{time_str}] {str1} ({exec_time:.6f}s): [{str2}]\n"

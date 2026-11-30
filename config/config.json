@@ -17,10 +17,22 @@
     "communication": {
         "auto_reconnect": true,
         "reconnect_initial_delay": 1.0,
-        "reconnect_max_delay": 15.0,
+        "reconnect_max_delay": 5.0,
         "reconnect_backoff": 2.0,
         "reconnect_max_attempts": 0,
-        "keep_alive_interval": 5.0
+        "keep_alive_interval": 5.0,
+        "io_timeout": 3.0
+    },
+    "safety": {
+        "confidence_threshold": 0.60,
+        "confirm_window_s": 5.0,
+        "cancel_window_s": 30.0,
+        "verify_timeout_ms": 300,
+        "reject_overlapping": true
+    },
+    "logging": {
+        "retain_transcripts": false,
+        "retain_audio": false
     },
     "variable_range":{
         "char": {

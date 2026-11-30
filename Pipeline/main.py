@@ -17,22 +17,29 @@ from llama_cpp import Llama
 from parse_llm_output import LLMOutputParser
 from communication_client import CommunicationClient
 from command_registry import CommandRegistry
+from command_control import CommandMutex
 from generate_llm import GenerateLLM
 from exit_handler import ExitHandler
 from transcription_normalizer import TranscriptNormalizer
 from logger import log
 from runtime_status import runtime_status
+from readiness import check_runtime_readiness
 
 from config.load_paths import load_paths
-from config.config import get_audio_settings, get_communication_settings, get_mode
+from config.config import (
+    get_audio_settings,
+    get_communication_settings,
+    get_mode,
+    get_safety_settings,
+)
 
+command_mutex = CommandMutex()
 
 paths = load_paths()
 
 THRESHOLDS = {
     "merlin": 0.5,
     "merlin2": 0.5,
-    "hey_merlin": 0.5,
 }
 
 DEBOUNCE_TIME = 0.25
@@ -41,6 +48,19 @@ DEBOUNCE_TIME = 0.25
 def run_voice_pipeline():
     # llm and parser are set up once in __main__, reuse them
     while True:
+        owner = command_mutex.try_acquire()
+        if owner is None:
+            tts.say("Merlin is busy. Please try again.", priority="critical")
+            return
+        runtime_status.update(merlin_state="busy")
+        try:
+            _run_one_voice_command()
+        finally:
+            command_mutex.release(owner)
+
+
+def _run_one_voice_command():
+        """Capture and execute one request while the SN7 gate is held."""
         runtime_status.update(merlin_state="listening", message="Waiting for wake word")
         text = audio_pipeline.listen_and_transcribe()
         runtime_status.update(
@@ -52,7 +72,10 @@ def run_voice_pipeline():
         print(text)
 
         if not text:
-            continue
+            return
+        if text.strip().casefold() in {"cancel", "undo"}:
+            parser.undo_last()
+            return
 
         generated_command = command_registry.match(text)
         if generated_command is not None:
@@ -173,9 +196,17 @@ def load_mappings(mapping_xml_path):
             idx = None
 
         try:
-            delay = float(time_text) if time_text else None
-        except ValueError:
-            delay = None
+            delay = float(time_text) if time_text else 0.0
+        except ValueError as exc:
+            raise ValueError(f"Invalid delay for {command_name}: {time_text!r}") from exc
+        if not 0.0 <= delay <= 10.0 or abs(delay * 10 - round(delay * 10)) > 1e-9:
+            raise ValueError(
+                f"Delay for {command_name} must be 0 through 10 seconds in 0.1-second steps"
+            )
+        critical_text = (cmd.findtext("critical") or "").strip().casefold()
+        critical = critical_text in {"true", "1", "yes"} or bool(
+            any(token in command_name.upper() for token in ("MALF", "FAIL", "FIRE", "EMER"))
+        )
 
         mappings.append({
             "command_name": command_name,
@@ -186,6 +217,9 @@ def load_mappings(mapping_xml_path):
             "value": value,            # 331
             "index": idx,              # 0
             "time": delay,             # Per-command delay in seconds, or None
+            "critical": critical,
+            "toggle": (cmd.findtext("toggle") or "").strip().casefold() in {"true", "1", "yes"},
+            "state_variable": (cmd.findtext("state_variable") or "").strip() or None,
         })
 
     return mappings
@@ -236,6 +270,16 @@ if __name__ == "__main__":
         message="Starting Merlin",
     )
     runtime_status.start_heartbeat()
+    readiness_faults = check_runtime_readiness(paths)
+    if readiness_faults:
+        message = "; ".join(readiness_faults)
+        runtime_status.update(
+            merlin_state="disabled",
+            last_outcome="blocked",
+            message=message,
+        )
+        tts.say(f"Voice dispatch disabled. {message}", priority="critical")
+        raise SystemExit(2)
     communication_client = CommunicationClient(
         '127.0.0.1',
         10013,
@@ -260,8 +304,11 @@ if __name__ == "__main__":
         mapping_path=paths["MAPPING_PATH"],
     )
 
-    import torch
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    try:
+        import ctranslate2
+        device = "cuda" if ctranslate2.get_cuda_device_count() > 0 else "cpu"
+    except (ImportError, RuntimeError):
+        device = "cpu"
 
     audio_pipeline = AudioPipeline(
         wakeword_model=oww,
@@ -356,6 +403,8 @@ if __name__ == "__main__":
         mappings=mappings,
         alias_to_name=alias_to_name,
         status_store=runtime_status,
+        confidence_threshold=get_safety_settings()["confidence_threshold"],
+        undo_window_seconds=get_safety_settings()["cancel_window_s"],
     )
 
     runtime_status.update(

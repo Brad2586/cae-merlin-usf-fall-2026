@@ -19,6 +19,7 @@ class CommunicationClient:
         reconnect_backoff=2.0,
         reconnect_max_attempts=0,
         keep_alive_interval=5.0,
+        io_timeout=3.0,
         status_store=None,
     ):
         self.host = host
@@ -34,6 +35,8 @@ class CommunicationClient:
         self.reconnect_backoff = max(float(reconnect_backoff), 1.0)
         self.reconnect_max_attempts = max(int(reconnect_max_attempts), 0)
         self.status_store = status_store
+        self.io_timeout = max(float(io_timeout), 0.1)
+        self.session_generation = 0
         self._connected = threading.Event()
         self._connect_lock = threading.Lock()
         self._reconnect_thread = None
@@ -134,7 +137,7 @@ class CommunicationClient:
                 try:
                     if not self.send_initialization_message():
                         raise ConnectionError("initialization handshake failed")
-                    self.sock.settimeout(None)
+                    self.sock.settimeout(self.io_timeout)
                 except Exception as exc:
                     log("[COMMUNICATION]", f"Connection handshake failed: {exc}")
                     self.sock = old_socket
@@ -147,6 +150,7 @@ class CommunicationClient:
                     except OSError:
                         pass
                 self._connected.set()
+                self.session_generation += 1
                 log("[COMMUNICATION]", f"Connected to {self.host}:{self.port}")
                 self._publish_status(
                     server_state="connected",
@@ -365,7 +369,7 @@ class CommunicationClient:
             pass
         finally:
             try:
-                self.sock.settimeout(None)
+                self.sock.settimeout(self.io_timeout)
             except Exception:
                 pass
 
@@ -594,8 +598,14 @@ class CommunicationClient:
 
     def request_update(self, list_type, variables):
         """Request an update for variables in a list and return values."""
-        with self._io_lock:
-            return self._request_update_unlocked(list_type, variables)
+        if not self._connected.is_set():
+            raise ConnectionError("simulator is disconnected; reconnect is in progress")
+        try:
+            with self._io_lock:
+                return self._request_update_unlocked(list_type, variables)
+        except (OSError, socket.timeout) as exc:
+            self._mark_disconnected(exc)
+            raise ConnectionError("host state read failed") from exc
         
     def refresh_tracked_values(self):
         """Re-read keep-alive variables and return name -> metadata, including value bytes."""

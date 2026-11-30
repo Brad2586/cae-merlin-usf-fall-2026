@@ -64,13 +64,24 @@ def get_tts_mode():
 
 
 def get_variable_ranges():
-    """Return the variable_range block from config.json, or an empty dict if unavailable."""
-    try:
-        with open(_config_file, "r") as f:
-            data = json.load(f)
-        return data.get("variable_range", {})
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
+    """Return validated variable ranges; malformed definitions fail at startup."""
+    with open(_config_file, "r") as f:
+        ranges = json.load(f).get("variable_range", {})
+    if not isinstance(ranges, dict):
+        raise ValueError("variable_range must be an object")
+    for type_name, definitions in ranges.items():
+        if not isinstance(definitions, dict):
+            raise ValueError(f"variable_range.{type_name} must be an object")
+        if type_name == "char":
+            continue
+        for variable, bounds in definitions.items():
+            if (
+                not isinstance(bounds, list) or len(bounds) != 2
+                or not all(isinstance(item, (int, float)) for item in bounds)
+                or bounds[0] > bounds[1]
+            ):
+                raise ValueError(f"invalid range for {variable}: {bounds!r}")
+    return ranges
 
 
 def get_audio_settings():
@@ -105,10 +116,11 @@ def get_communication_settings():
     defaults = {
         "auto_reconnect": True,
         "reconnect_initial_delay": 1.0,
-        "reconnect_max_delay": 15.0,
+        "reconnect_max_delay": 5.0,
         "reconnect_backoff": 2.0,
         "reconnect_max_attempts": 0,
         "keep_alive_interval": 5.0,
+        "io_timeout": 3.0,
     }
     try:
         with open(_config_file, "r") as f:
@@ -118,6 +130,36 @@ def get_communication_settings():
             defaults.update(
                 {key: configured[key] for key in defaults if key in configured}
             )
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
+    return defaults
+
+
+def get_safety_settings():
+    defaults = {
+        "confidence_threshold": 0.60,
+        "confirm_window_s": 5.0,
+        "cancel_window_s": 30.0,
+        "verify_timeout_ms": 300,
+        "reject_overlapping": True,
+    }
+    try:
+        with open(_config_file, "r") as f:
+            configured = json.load(f).get("safety", {})
+        if isinstance(configured, dict):
+            defaults.update({key: configured[key] for key in defaults if key in configured})
+    except (FileNotFoundError, json.JSONDecodeError):
+        pass
+    return defaults
+
+
+def get_logging_settings():
+    defaults = {"retain_transcripts": False, "retain_audio": False}
+    try:
+        with open(_config_file, "r") as f:
+            configured = json.load(f).get("logging", {})
+        if isinstance(configured, dict):
+            defaults.update({key: bool(configured[key]) for key in defaults if key in configured})
     except (FileNotFoundError, json.JSONDecodeError):
         pass
     return defaults

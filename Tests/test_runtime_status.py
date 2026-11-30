@@ -23,7 +23,8 @@ class RuntimeStatusTests(unittest.TestCase):
             saved = json.loads(path.read_text(encoding="utf-8"))
             self.assertEqual(saved["active_model"], "lenient")
             self.assertEqual(saved["server_state"], "connected")
-            self.assertEqual(saved["last_transcription"], "freeze altitude")
+            self.assertEqual(saved["last_transcription"], "")
+            self.assertEqual(saved["last_command_id"], "Enable Altitude Freeze")
             self.assertEqual(
                 saved["requested_changes"][0]["variable"],
                 "MODE_IF.ALT_FRZ_REQ",

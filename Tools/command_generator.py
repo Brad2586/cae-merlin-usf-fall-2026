@@ -49,6 +49,26 @@ def _atomic_write(path: Path, content: str) -> None:
         raise
 
 
+def _transactional_write(contents: dict[Path, str]) -> None:
+    """Replace all affected files or restore the complete previous set."""
+    originals = {
+        path: path.read_bytes() if path.exists() else None for path in contents
+    }
+    written: list[Path] = []
+    try:
+        for path, content in contents.items():
+            _atomic_write(path, content)
+            written.append(path)
+    except Exception:
+        for path in reversed(written):
+            previous = originals[path]
+            if previous is None:
+                path.unlink(missing_ok=True)
+            else:
+                _atomic_write(path, previous.decode("utf-8"))
+        raise
+
+
 def _load_variables(path: Path) -> tuple[ET.ElementTree, dict[str, ET.Element]]:
     tree = ET.parse(path)
     variables = {
@@ -122,12 +142,17 @@ def add_command(
     *,
     name: str,
     variable: str,
-    raw_value: str,
+    raw_value: str | None,
     phrases: list[str],
     variable_type: str | None = None,
     common_name: str | None = None,
     dimensions: list[int] | None = None,
     indices: list[int] | None = None,
+    value_range: list[float] | None = None,
+    delay: float = 0.0,
+    critical: bool = False,
+    toggle: bool = False,
+    state_variable: str | None = None,
     variables_path: Path = DEFAULT_VARIABLES_PATH,
     commands_path: Path = DEFAULT_COMMANDS_PATH,
 ) -> dict[str, Any]:
@@ -167,7 +192,19 @@ def add_command(
     elif declared_dims:
         raise ValueError(f"{variable} is an array; indices are required")
 
-    value = parse_value(raw_value, resolved_type)
+    if not 0.0 <= float(delay) <= 10.0 or abs(float(delay) * 10 - round(float(delay) * 10)) > 1e-9:
+        raise ValueError("delay must be 0 through 10 seconds in 0.1-second steps")
+    if value_range is not None:
+        if (
+            len(value_range) != 2 or value_range[0] > value_range[1]
+            or not any("{value}" in phrase for phrase in phrases)
+        ):
+            raise ValueError("parameterized commands require an ordered range and a {value} phrase")
+        value: Any = {"param": True, "range": list(value_range)}
+    elif raw_value is None:
+        raise ValueError("a fixed value or parameterized range is required")
+    else:
+        value = parse_value(raw_value, resolved_type)
     registry = _load_commands(commands_path)
 
     from Pipeline.command_registry import normalize_phrase
@@ -188,7 +225,16 @@ def add_command(
         "phrases": phrases,
         "variable": variable,
         "value": value,
+        "delay": float(delay),
+        "critical": bool(critical),
+        "toggle": bool(toggle),
     }
+    if value_range is not None:
+        command["range"] = list(value_range)
+    if state_variable:
+        command["state_variable"] = state_variable
+    if toggle and not state_variable:
+        raise ValueError("toggle commands require a state_variable")
     if indices is not None:
         command["indices"] = indices
 
@@ -206,14 +252,15 @@ def add_command(
 
     # Validate both changes before writing either file.
     json_content = json.dumps(registry, indent=2, ensure_ascii=False) + "\n"
+    writes = {commands_path: json_content}
     if new_variable:
         ET.indent(tree, space="  ")
         xml_content = ET.tostring(
             tree.getroot(), encoding="unicode", xml_declaration=False
         )
         xml_content = '<?xml version="1.0" encoding="UTF-8"?>\n' + xml_content + "\n"
-        _atomic_write(variables_path, xml_content)
-    _atomic_write(commands_path, json_content)
+        writes = {variables_path: xml_content, commands_path: json_content}
+    _transactional_write(writes)
     return command
 
 

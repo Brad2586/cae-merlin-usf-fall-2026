@@ -8,6 +8,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
+from Pipeline.number_parser import coerce_number, parse_spoken_number
+
 
 def normalize_phrase(phrase: str) -> str:
     """Normalize speech text so punctuation and capitalization do not matter."""
@@ -109,12 +111,14 @@ class CommandRegistry:
         self.mapping_path = Path(mapping_path) if mapping_path else None
         self.commands: list[dict[str, Any]] = []
         self._phrase_index: dict[str, dict[str, Any]] = {}
+        self._templates: list[tuple[re.Pattern[str], dict[str, Any], bool]] = []
         self.reload()
 
     def reload(self) -> None:
         if not self.path.exists():
             self.commands = []
             self._phrase_index = {}
+            self._templates = []
             return
 
         with self.path.open("r", encoding="utf-8") as file:
@@ -125,6 +129,7 @@ class CommandRegistry:
             raise ValueError(f"'commands' must be a list in {self.path}")
 
         phrase_index: dict[str, dict[str, Any]] = {}
+        templates: list[tuple[re.Pattern[str], dict[str, Any], bool]] = []
         for command in commands:
             if not isinstance(command, dict):
                 raise ValueError(f"Each command must be an object in {self.path}")
@@ -132,6 +137,15 @@ class CommandRegistry:
                 raise ValueError("Each generated command needs a variable and value")
 
             for phrase in command.get("phrases", []):
+                if "{value}" in str(phrase):
+                    normalized_template = normalize_phrase(str(phrase).replace("{value}", "VALUE"))
+                    escaped = re.escape(normalized_template).replace("value", r"(?P<value>.+)")
+                    templates.append((
+                        re.compile(rf"^{escaped}$"),
+                        command,
+                        "percent" in normalize_phrase(str(phrase)),
+                    ))
+                    continue
                 normalized = normalize_phrase(str(phrase))
                 if not normalized:
                     continue
@@ -226,6 +240,7 @@ class CommandRegistry:
 
         self.commands = commands
         self._phrase_index = phrase_index
+        self._templates = templates
 
     @staticmethod
     def _add_flameout_group(phrase_index, name, phrases, aliases, enabled):
@@ -245,6 +260,31 @@ class CommandRegistry:
     def match(self, transcript: str) -> dict[str, Any] | None:
         """Return parser-compatible command JSON for an exact spoken phrase."""
         command = self._phrase_index.get(normalize_phrase(transcript))
+        parsed_value = None
+        if command is None:
+            normalized = normalize_phrase(transcript)
+            for pattern, candidate, percent_value in self._templates:
+                template_match = pattern.match(normalized)
+                if template_match is None:
+                    continue
+                try:
+                    parsed_value = coerce_number(
+                        parse_spoken_number(
+                            template_match.group("value")
+                            + (" percent" if percent_value else "")
+                        )
+                    )
+                except ValueError:
+                    return None
+                value_definition = candidate.get("value", {})
+                bounds = candidate.get("range") or (
+                    value_definition.get("range")
+                    if isinstance(value_definition, dict) else None
+                )
+                if bounds and not (bounds[0] <= parsed_value <= bounds[1]):
+                    return None
+                command = candidate
+                break
         if command is None:
             return None
 
@@ -261,7 +301,9 @@ class CommandRegistry:
             "Type": "command",
             "command_name": command.get("name", "Generated command"),
             "parameters_keys": [command["variable"]],
-            "parameters_values": [command["value"]],
+            "parameters_values": [
+                parsed_value if parsed_value is not None else command["value"]
+            ],
         }
         indices = command.get("indices")
         if indices is not None:
