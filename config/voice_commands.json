@@ -9,7 +9,11 @@
         "Engine 6 Fire Malfunction"
       ],
       "variable": "MALF_IF.TOGGLE_REQ",
-      "value": 336
+      "value": 336,
+      "critical": true,
+      "toggle": true,
+      "state_variable": null,
+      "delay": 0.0
     },
     {
       "name": "Activate Engine 8 Malfunction",
@@ -19,7 +23,11 @@
         "malfunction engine 8"
       ],
       "variable": "MALF_IF.TOGGLE_REQ",
-      "value": 338
+      "value": 338,
+      "critical": true,
+      "toggle": true,
+      "state_variable": null,
+      "delay": 0.0
     },
     {
       "name": "Activate Engine 5 Malfunction",
@@ -28,7 +36,11 @@
         "engine 5 malfunction"
       ],
       "variable": "MALF_IF.TOGGLE_REQ",
-      "value": 335
+      "value": 335,
+      "critical": true,
+      "toggle": true,
+      "state_variable": null,
+      "delay": 0.0
     }
   ]
 }

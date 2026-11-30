@@ -7,13 +7,15 @@
   "hashes": {
     "config/config.json": "18458D7D55A7FFD91204F77DBF086878A2D2CA4373C2B415F8BF2FE7786ADCBF",
     "config/variables.xml": "6DB7EDF53C5CEC6283A511CF0ED426763CC2FCA3C29B37C3997A0D9D24E0C4CA",
-    "config/mapping.xml": "097A2A3C882FC0F30398EF78395F33DF0A49637738F5B928EAB9CE80AA0433F2"
+    "config/mapping.xml": "097A2A3C882FC0F30398EF78395F33DF0A49637738F5B928EAB9CE80AA0433F2",
+    "config/voice_commands.json": "2A5AB156A342BF323CAE8CA30E0E5463D2CAD57DA8832B59085D44208940EB87",
+    "config/paths.json": "CC4495C124BD940E75658BF2B7D89E7D4743C7A369EB4E8194A87B4431BF0668"
   },
   "executions": [
     {
-      "test_ids": ["T1.2", "T1.4", "T3.1", "T5.3", "TN8-component"],
+      "test_ids": ["T1.2", "T1.3", "T1.4", "T2.2", "T2.3", "T2.5", "T2.6", "T2.7", "T2.8", "T2.10", "T2.11", "T3.1", "T3.2", "T3.3", "T5.1", "T5.2", "T5.3", "T6.2", "TN5-component", "TN6", "TN7", "TN8-component"],
       "command": "py -3.11 -m unittest discover -s Tests -p \"test_*.py\" -v",
-      "actual": "20 tests passed",
+      "actual": "33 tests passed",
       "status": "pass",
       "evidence": "Tests/test_srs_requirements.py and console output"
     },
@@ -37,6 +39,13 @@
       "actual": "All changed Python modules compiled",
       "status": "pass",
       "evidence": "console output"
+    },
+    {
+      "test_ids": ["dashboard-usability"],
+      "command": "Launch Dashboard/main.py and inspect Status & History, Settings, and Tutorial tabs",
+      "actual": "All three tabs rendered; settings values and advanced ranges were visible; tutorial content and quick actions were visible",
+      "status": "pass",
+      "evidence": "Visual desktop verification on 2026-11-30"
     }
   ],
   "limitations": [

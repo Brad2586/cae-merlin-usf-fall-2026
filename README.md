@@ -178,14 +178,16 @@ The dashboard shows:
 
 - Merlin, simulator-server, and active-model status
 - The latest voice transcription and how it was processed
-- Requested variable changes with timestamps and values
+- Verified, skipped, failed, and undone command outcomes with timestamps and values
 - Reconnecting/connected server state
 - Buttons for launching Merlin, DemoHost, and IOS
+- Validated common/advanced runtime settings and an embedded tutorial
 
 Use **Configure Paths** if the supplied executable locations differ on your
-machine. They are saved in `config/dashboard.json`. Dashboard entries are
-labeled **Requested** because the current host protocol does not provide
-read-back confirmation for every Set Variable operation.
+machine. They are saved atomically in `config/dashboard.json`. Runtime settings
+are validated and atomically saved to `config/config.json`; restart Merlin to
+apply them. A change is labeled **Verified** only after a fresh host read matches
+the requested value.
 
 ---
 

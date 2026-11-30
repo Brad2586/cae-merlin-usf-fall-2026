@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 
+from config.atomic_io import atomic_write_text
+
 _config_file = Path(__file__).parent / "config.json"
 
 # Defaults
@@ -42,6 +44,67 @@ def load_config(path=None):
     if tts_mode not in ["minimal", "normal", "fast"]:
         raise ValueError("Invalid tts_mode in config")
     _tts_mode = tts_mode
+
+
+def load_full_config(path=None):
+    with open(path or _config_file, "r", encoding="utf-8") as file:
+        return json.load(file)
+
+
+def validate_config(data):
+    if not isinstance(data, dict):
+        raise ValueError("configuration must be a JSON object")
+    if data.get("mode", "lenient") not in {"strict", "lenient"}:
+        raise ValueError("mode must be strict or lenient")
+    if data.get("tts_mode", "normal") not in {"minimal", "normal", "fast"}:
+        raise ValueError("tts_mode must be minimal, normal, or fast")
+
+    numeric_bounds = {
+        ("audio", "speech_start_timeout"): (0.5, 30.0),
+        ("audio", "end_silence_duration"): (0.3, 5.0),
+        ("audio", "pre_speech_buffer"): (0.0, 2.0),
+        ("audio", "vad_aggressiveness"): (0, 3),
+        ("audio", "noise_gate_multiplier"): (1.0, 10.0),
+        ("audio", "highpass_cutoff_hz"): (0.0, 3000.0),
+        ("communication", "reconnect_initial_delay"): (0.1, 5.0),
+        ("communication", "reconnect_max_delay"): (0.1, 5.0),
+        ("communication", "reconnect_backoff"): (1.0, 5.0),
+        ("communication", "keep_alive_interval"): (1.0, 10.0),
+        ("communication", "io_timeout"): (0.1, 10.0),
+        ("safety", "confidence_threshold"): (0.0, 1.0),
+        ("safety", "confirm_window_s"): (1.0, 30.0),
+        ("safety", "cancel_window_s"): (1.0, 300.0),
+        ("safety", "verify_timeout_ms"): (1, 5000),
+    }
+    for (section, key), (low, high) in numeric_bounds.items():
+        if key not in data.get(section, {}):
+            continue
+        value = data[section][key]
+        if not isinstance(value, (int, float)) or not low <= value <= high:
+            raise ValueError(f"{section}.{key} must be between {low} and {high}")
+
+    ranges = data.get("variable_range", {})
+    if not isinstance(ranges, dict):
+        raise ValueError("variable_range must be an object")
+    for type_name, definitions in ranges.items():
+        if not isinstance(definitions, dict):
+            raise ValueError(f"variable_range.{type_name} must be an object")
+        if type_name == "char":
+            continue
+        for variable, bounds in definitions.items():
+            if (
+                not isinstance(bounds, list) or len(bounds) != 2
+                or not all(isinstance(item, (int, float)) for item in bounds)
+                or bounds[0] > bounds[1]
+            ):
+                raise ValueError(f"invalid range for {variable}: {bounds!r}")
+    return data
+
+
+def save_config(data, path=None):
+    validate_config(data)
+    target = Path(path or _config_file)
+    atomic_write_text(target, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def get_mode():

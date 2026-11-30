@@ -310,14 +310,13 @@ def test_fire_sets_flameout_and_malfunction_sets_toggle():
     assert parser.set_llm_variable(
         "MALF.FLAME_OUT", True, alias_name="ENGINE_1_FLAME"
     )
-    assert parser.set_llm_variable(
+    assert not parser.set_llm_variable(
         "MALF_IF.TOGGLE_REQ", True, alias_name="ENGINE_1_MALF"
     )
     assert client.calls[0]["value"] == b"\x01"
     assert client.calls[0]["dimensions"] == [0]
     assert client.calls[0]["index"] == 4
-    assert client.calls[1]["value"] == (331).to_bytes(4, "little", signed=True)
-    assert client.calls[1]["dimensions"] == []
+    assert len(client.calls) == 1
     print("Fire versus malfunction routing test passed!")
 
 

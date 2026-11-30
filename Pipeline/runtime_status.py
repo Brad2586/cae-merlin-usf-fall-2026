@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import threading
+import uuid
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -79,20 +80,42 @@ class RuntimeStatus:
         value: Any,
         *,
         display_name: str | None = None,
-        status: str = "requested",
-    ) -> None:
+        status: str = "verified",
+        command_source: str | None = None,
+        outcome: str | None = None,
+        dimensions: list[int] | None = None,
+        previous_value: Any = None,
+        session_generation: int | None = None,
+    ) -> str:
         with self._lock:
+            change_id = uuid.uuid4().hex
             entry = {
+                "id": change_id,
                 "time": _now(),
                 "variable": variable,
                 "display_name": display_name or variable,
                 "value": value,
                 "status": status,
+                "outcome": outcome or status,
+                "command_source": command_source or self._data.get("last_command_id", ""),
+                "dimensions": list(dimensions or []),
+                "previous_value": previous_value,
+                "session_generation": session_generation,
             }
             changes = self._data.setdefault("requested_changes", [])
             changes.insert(0, entry)
             del changes[self.max_changes :]
             self._write()
+            return change_id
+
+    def update_change(self, change_id: str, **values: Any) -> bool:
+        with self._lock:
+            for entry in self._data.get("requested_changes", []):
+                if entry.get("id") == change_id:
+                    entry.update(values)
+                    self._write()
+                    return True
+            return False
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:

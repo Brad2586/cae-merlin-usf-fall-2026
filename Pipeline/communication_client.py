@@ -37,6 +37,7 @@ class CommunicationClient:
         self.status_store = status_store
         self.io_timeout = max(float(io_timeout), 0.1)
         self.session_generation = 0
+        self.on_disconnect = None
         self._connected = threading.Event()
         self._connect_lock = threading.Lock()
         self._reconnect_thread = None
@@ -163,6 +164,11 @@ class CommunicationClient:
         """Record a lost connection and start one reconnect worker."""
         was_connected = self._connected.is_set()
         self._connected.clear()
+        if self.on_disconnect is not None:
+            try:
+                self.on_disconnect(reason)
+            except Exception as exc:
+                log("[COMMUNICATION]", f"Disconnect callback failed: {exc}")
         log("[COMMUNICATION]", f"Connection lost: {reason}")
         self._publish_status(
             server_state="reconnecting" if self.auto_reconnect else "disconnected",

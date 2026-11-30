@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from typing import Mapping
 
+from config.config import load_full_config, validate_config
+
 
 REQUIRED_PATH_KEYS = (
     "MODEL_PATHS",
@@ -29,7 +31,22 @@ def check_runtime_readiness(paths: Mapping[str, object]) -> list[str]:
             faults.append(f"language model is unavailable: {key}")
     config_path = Path(__file__).resolve().parent.parent / "config" / "config.json"
     try:
-        json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        validate_config(load_full_config(config_path))
+    except (OSError, json.JSONDecodeError, ValueError) as exc:
         faults.append(f"configuration is unavailable or invalid: {exc}")
     return faults
+
+
+def check_audio_input() -> list[str]:
+    try:
+        import pyaudio
+        audio = pyaudio.PyAudio()
+        try:
+            info = audio.get_default_input_device_info()
+            if int(info.get("maxInputChannels", 0)) < 1:
+                return ["audio input has no capture channels"]
+        finally:
+            audio.terminate()
+    except (ImportError, OSError) as exc:
+        return [f"audio input is unavailable: {exc}"]
+    return []

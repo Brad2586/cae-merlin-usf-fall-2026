@@ -42,6 +42,9 @@ class CommandGeneratorTests(unittest.TestCase):
                 "command_name": "Activate Engine 5 Fire",
                 "parameters_keys": ["MALF_IF.TOGGLE_REQ"],
                 "parameters_values": [335],
+                "delay": 0.0,
+                "critical": False,
+                "toggle": False,
             },
         )
 
@@ -107,6 +110,10 @@ class CommandGeneratorTests(unittest.TestCase):
                 "command_name": "Enable Total Freeze",
                 "parameters_keys": ["MALF_IF.TOGGLE_REQ"],
                 "parameters_values": [1],
+                "delay": 0.0,
+                "critical": False,
+                "toggle": False,
+                "state_variable": None,
             },
         )
 
@@ -184,6 +191,10 @@ class CommandGeneratorTests(unittest.TestCase):
                 "command_name": "Activate Engine 1 Malfunction",
                 "parameters_keys": ["MALF_IF.TOGGLE_REQ"],
                 "parameters_values": [331],
+                "delay": 0.0,
+                "critical": True,
+                "toggle": False,
+                "state_variable": None,
             },
         )
 

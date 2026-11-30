@@ -13,8 +13,16 @@ from tkinter import filedialog, messagebox, ttk
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from config.atomic_io import atomic_write_text
+from Dashboard.settings_model import ADVANCED_FIELDS, COMMON_FIELDS, SettingsModel
+
 STATUS_PATH = PROJECT_ROOT / "Logs" / "runtime_status.json"
 CONFIG_PATH = PROJECT_ROOT / "config" / "dashboard.json"
+RUNTIME_CONFIG_PATH = PROJECT_ROOT / "config" / "config.json"
+TUTORIAL_PATH = Path(__file__).resolve().parent / "tutorial.txt"
 
 BACKGROUND = "#0f172a"
 SURFACE = "#172033"
@@ -38,6 +46,7 @@ class MerlinDashboard:
         self.config = self._load_config()
         self.processes: dict[str, subprocess.Popen] = {}
         self._last_changes = None
+        self._current_changes = []
 
         self.merlin_state = tk.StringVar(value="Offline")
         self.server_state = tk.StringVar(value="Disconnected")
@@ -46,6 +55,11 @@ class MerlinDashboard:
         self.last_transcription = tk.StringVar(value="—")
         self.message = tk.StringVar(value="Start Merlin to begin.")
         self.path_summary = tk.StringVar()
+        self.endpoint_state = tk.StringVar(value="127.0.0.1:10013")
+        self.outcome_state = tk.StringVar(value="—")
+        self.history_filter = tk.StringVar(value="All")
+        self.settings_model = SettingsModel(RUNTIME_CONFIG_PATH)
+        self.setting_vars: dict[str, tk.Variable] = {}
 
         self._configure_styles()
         self._build_ui()
@@ -142,8 +156,20 @@ class MerlinDashboard:
         )
 
     def _build_ui(self):
-        outer = ttk.Frame(self.root, style="Dark.TFrame", padding=24)
-        outer.pack(fill="both", expand=True)
+        shell = ttk.Frame(self.root, style="Dark.TFrame", padding=16)
+        shell.pack(fill="both", expand=True)
+        shell.columnconfigure(0, weight=1)
+        shell.rowconfigure(0, weight=1)
+        notebook = ttk.Notebook(shell)
+        notebook.grid(row=0, column=0, sticky="nsew")
+        status_tab = ttk.Frame(notebook, style="Dark.TFrame", padding=18)
+        settings_tab = ttk.Frame(notebook, style="Dark.TFrame", padding=18)
+        guide_tab = ttk.Frame(notebook, style="Dark.TFrame", padding=18)
+        notebook.add(status_tab, text="Status & History")
+        notebook.add(settings_tab, text="Settings")
+        notebook.add(guide_tab, text="Tutorial")
+
+        outer = status_tab
         outer.columnconfigure(0, weight=1)
         outer.rowconfigure(4, weight=1)
 
@@ -155,7 +181,7 @@ class MerlinDashboard:
         )
         ttk.Label(
             header,
-            text="Live status and requested simulator changes",
+            text="Live status and verified command outcomes",
             style="Subtitle.TLabel",
         ).grid(row=1, column=0, sticky="w", pady=(2, 0))
         ttk.Button(
@@ -229,6 +255,18 @@ class MerlinDashboard:
             textvariable=self.last_command,
             style="SurfaceText.TLabel",
         ).grid(row=2, column=1, sticky="w", padx=(20, 0), pady=(8, 0))
+        ttk.Label(command_panel, text="Outcome", style="MutedSurface.TLabel").grid(
+            row=3, column=0, sticky="nw", pady=(8, 0)
+        )
+        ttk.Label(
+            command_panel, textvariable=self.outcome_state, style="SurfaceText.TLabel"
+        ).grid(row=3, column=1, sticky="w", padx=(20, 0), pady=(8, 0))
+        ttk.Label(command_panel, text="Endpoint", style="MutedSurface.TLabel").grid(
+            row=4, column=0, sticky="nw", pady=(8, 0)
+        )
+        ttk.Label(
+            command_panel, textvariable=self.endpoint_state, style="SurfaceText.TLabel"
+        ).grid(row=4, column=1, sticky="w", padx=(20, 0), pady=(8, 0))
 
         changes_panel = ttk.Frame(outer, style="Surface.TFrame", padding=18)
         changes_panel.grid(row=4, column=0, sticky="nsew")
@@ -236,11 +274,20 @@ class MerlinDashboard:
         changes_panel.rowconfigure(1, weight=1)
         ttk.Label(
             changes_panel,
-            text="REQUESTED SIMULATOR CHANGES",
+            text="COMMAND OUTCOME HISTORY",
             style="CardTitle.TLabel",
         ).grid(row=0, column=0, sticky="w", pady=(0, 10))
+        filter_box = ttk.Combobox(
+            changes_panel,
+            textvariable=self.history_filter,
+            values=("All", "Verified", "Skipped", "Failed", "Undone"),
+            state="readonly",
+            width=14,
+        )
+        filter_box.grid(row=0, column=0, sticky="e", pady=(0, 10))
+        filter_box.bind("<<ComboboxSelected>>", lambda _event: self._render_changes())
 
-        columns = ("time", "display_name", "variable", "value", "status")
+        columns = ("time", "display_name", "source", "variable", "value", "indices", "status")
         self.changes = ttk.Treeview(
             changes_panel,
             columns=columns,
@@ -251,15 +298,19 @@ class MerlinDashboard:
         headings = {
             "time": "Time",
             "display_name": "Change",
+            "source": "Source",
             "variable": "Host Variable",
-            "value": "Requested Value",
-            "status": "Status",
+            "value": "Value",
+            "indices": "Index",
+            "status": "Outcome",
         }
         widths = {
             "time": 100,
             "display_name": 230,
+            "source": 150,
             "variable": 260,
             "value": 150,
+            "indices": 80,
             "status": 110,
         }
         for column in columns:
@@ -268,7 +319,7 @@ class MerlinDashboard:
                 column,
                 width=widths[column],
                 minwidth=80,
-                stretch=column in {"display_name", "variable"},
+                stretch=column in {"display_name", "variable", "source"},
             )
         scrollbar = ttk.Scrollbar(
             changes_panel, orient="vertical", command=self.changes.yview
@@ -286,6 +337,102 @@ class MerlinDashboard:
         ttk.Label(
             footer, textvariable=self.path_summary, style="Subtitle.TLabel"
         ).grid(row=0, column=1, sticky="e")
+        self._build_settings_tab(settings_tab)
+        self._build_guide_tab(guide_tab)
+
+    def _build_settings_tab(self, parent):
+        parent.columnconfigure(0, weight=1)
+        parent.columnconfigure(1, weight=1)
+        common = ttk.LabelFrame(parent, text="Common settings", padding=14)
+        advanced = ttk.LabelFrame(parent, text="Advanced settings", padding=14)
+        common.grid(row=0, column=0, sticky="nsew", padx=(0, 8))
+        advanced.grid(row=0, column=1, sticky="nsew", padx=(8, 0))
+        values = self.settings_model.values()
+        for frame, fields in ((common, COMMON_FIELDS), (advanced, ADVANCED_FIELDS)):
+            frame.columnconfigure(1, weight=1)
+            for row, (dotted, label, kind, choices) in enumerate(fields):
+                ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=5)
+                value = values[dotted]
+                if kind == "bool":
+                    variable = tk.BooleanVar(value=bool(value))
+                    widget = ttk.Checkbutton(frame, variable=variable)
+                else:
+                    variable = tk.StringVar(value=str(value))
+                    widget = (
+                        ttk.Combobox(frame, textvariable=variable, values=choices, state="readonly")
+                        if kind == "choice"
+                        else ttk.Entry(frame, textvariable=variable)
+                    )
+                self.setting_vars[dotted] = variable
+                widget.grid(row=row, column=1, sticky="ew", padx=(12, 0), pady=5)
+
+        ranges = ttk.LabelFrame(parent, text="Advanced variable ranges (JSON)", padding=12)
+        ranges.grid(row=1, column=0, columnspan=2, sticky="nsew", pady=(14, 0))
+        parent.rowconfigure(1, weight=1)
+        self.variable_ranges = tk.Text(
+            ranges, height=9, bg=SURFACE, fg=TEXT, insertbackground=TEXT,
+            relief="flat", font=("Consolas", 10),
+        )
+        self.variable_ranges.pack(fill="both", expand=True)
+        self.variable_ranges.insert(
+            "1.0", json.dumps(self.settings_model.data.get("variable_range", {}), indent=2)
+        )
+        button_row = ttk.Frame(parent, style="Dark.TFrame")
+        button_row.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(12, 0))
+        ttk.Label(
+            button_row,
+            text="Settings are validated and saved atomically. Restart Merlin to apply them.",
+            style="Subtitle.TLabel",
+        ).pack(side="left")
+        ttk.Button(
+            button_row, text="Save Settings", command=self._save_runtime_settings,
+            style="Primary.TButton",
+        ).pack(side="right")
+
+    def _save_runtime_settings(self):
+        try:
+            values = {key: variable.get() for key, variable in self.setting_vars.items()}
+            ranges = self.variable_ranges.get("1.0", "end").strip()
+            self.settings_model.save(values, ranges)
+        except (ValueError, OSError, json.JSONDecodeError) as exc:
+            messagebox.showerror("Invalid settings", str(exc))
+            return
+        self.message.set("Settings saved. Restart Merlin to apply changes.")
+        messagebox.showinfo("Settings saved", "Restart Merlin to apply the new settings.")
+
+    def _build_guide_tab(self, parent):
+        parent.columnconfigure(0, weight=1)
+        parent.rowconfigure(1, weight=1)
+        actions = ttk.Frame(parent, style="Dark.TFrame")
+        actions.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        ttk.Button(
+            actions, text="Open Logs", command=self._open_logs, style="Secondary.TButton"
+        ).pack(side="left")
+        ttk.Button(
+            actions, text="Run Command Generator", command=self._start_command_generator,
+            style="Secondary.TButton",
+        ).pack(side="left", padx=(8, 0))
+        guide = tk.Text(
+            parent, wrap="word", bg=SURFACE, fg=TEXT, insertbackground=TEXT,
+            relief="flat", padx=18, pady=18, font=("Segoe UI", 10),
+        )
+        guide.grid(row=1, column=0, sticky="nsew")
+        try:
+            guide.insert("1.0", TUTORIAL_PATH.read_text(encoding="utf-8"))
+        except OSError as exc:
+            guide.insert("1.0", f"Tutorial unavailable: {exc}")
+        guide.configure(state="disabled")
+
+    def _start_command_generator(self):
+        try:
+            creation_flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+            subprocess.Popen(
+                [sys.executable, str(PROJECT_ROOT / "Tools" / "command_generator.py")],
+                cwd=PROJECT_ROOT,
+                creationflags=creation_flags,
+            )
+        except OSError as exc:
+            messagebox.showerror("Unable to start command generator", str(exc))
 
     def _status_card(self, parent, column, title, variable, indicator=True):
         card = ttk.Frame(parent, style="Surface.TFrame", padding=18)
@@ -325,10 +472,9 @@ class MerlinDashboard:
         return defaults
 
     def _save_config(self):
-        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CONFIG_PATH.write_text(
+        atomic_write_text(
+            CONFIG_PATH,
             json.dumps(self.config, indent=2) + "\n",
-            encoding="utf-8",
         )
         self._refresh_path_summary()
 
@@ -441,6 +587,10 @@ class MerlinDashboard:
         self.model_state.set(str(status.get("active_model", "—")).title())
         self.last_transcription.set(status.get("last_transcription") or "—")
         self.last_command.set(status.get("last_command") or "No command received")
+        self.outcome_state.set(
+            str(status.get("last_outcome") or "—").replace("_", " ").title()
+        )
+        self.endpoint_state.set(str(status.get("server_endpoint") or "—"))
         self.message.set(status.get("message") or "")
 
         self.merlin_indicator.configure(
@@ -460,20 +610,29 @@ class MerlinDashboard:
         if fingerprint == self._last_changes:
             return
         self._last_changes = fingerprint
+        self._current_changes = changes
+        self._render_changes()
+
+    def _render_changes(self):
         self.changes.delete(*self.changes.get_children())
-        for change in changes:
+        selected = self.history_filter.get().casefold()
+        for change in self._current_changes:
+            outcome = str(change.get("outcome") or change.get("status") or "")
+            if selected != "all" and outcome.casefold() != selected:
+                continue
             timestamp = str(change.get("time", ""))
-            if "T" in timestamp:
-                timestamp = timestamp.split("T", 1)[1][:8]
             self.changes.insert(
                 "",
                 "end",
+                iid=change.get("id") or None,
                 values=(
                     timestamp,
                     change.get("display_name", ""),
+                    change.get("command_source", ""),
                     change.get("variable", ""),
                     change.get("value", ""),
-                    str(change.get("status", "")).title(),
+                    ",".join(str(item) for item in change.get("dimensions", [])) or "—",
+                    outcome.replace("_", " ").title(),
                 ),
             )
 

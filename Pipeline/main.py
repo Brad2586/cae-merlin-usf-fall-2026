@@ -18,6 +18,7 @@ from parse_llm_output import LLMOutputParser
 from communication_client import CommunicationClient
 from command_registry import CommandRegistry
 from command_control import CommandMutex
+from condition_engine import ConditionEngine
 from generate_llm import GenerateLLM
 from exit_handler import ExitHandler
 from transcription_normalizer import TranscriptNormalizer
@@ -91,7 +92,10 @@ def _run_one_voice_command():
             runtime_status.record_command(text, "language model")
 
         print("Output:\n", llm_output)
-        parser.parse_LLM_output(llm_output)
+        parser.parse_LLM_output(
+            llm_output,
+            confidence_override=getattr(audio_pipeline, "last_confidence", 1.0),
+        )
 
 
 import xml.etree.ElementTree as ET
@@ -362,6 +366,12 @@ if __name__ == "__main__":
 
     # Build host dictionary using spec-compliant Add Update Page / Request Update flow.
     host_dict = communication_client.create_update_page(variables_to_track)
+    condition_engine = ConditionEngine(
+        Path(__file__).resolve().parent.parent / "config" / "conditions.json",
+        set(host_dict),
+    )
+    for condition_error in condition_engine.errors:
+        log("[CONDITION_CONFIG]", condition_error)
 
     # Build keep-alive variable list from host_dict
     keep_alive_vars = []
@@ -405,7 +415,9 @@ if __name__ == "__main__":
         status_store=runtime_status,
         confidence_threshold=get_safety_settings()["confidence_threshold"],
         undo_window_seconds=get_safety_settings()["cancel_window_s"],
+        condition_engine=condition_engine,
     )
+    communication_client.on_disconnect = lambda _reason: parser.undo_buffer.clear()
 
     runtime_status.update(
         merlin_state="ready",

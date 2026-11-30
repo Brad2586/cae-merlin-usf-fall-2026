@@ -19,6 +19,7 @@ class LLMOutputParser:
         status_store=None,
         confidence_threshold=0.60,
         undo_window_seconds=30.0,
+        condition_engine=None,
     ):
         self.communication_client = communication_client
         self.host_dict = host_dict
@@ -30,6 +31,8 @@ class LLMOutputParser:
         self.confidence_threshold = float(confidence_threshold)
         self.undo_buffer = UndoBuffer(undo_window_seconds)
         self.session_generation = 0
+        self.condition_engine = condition_engine
+        self._last_write_context = {}
 
         # Mapping-related
         self.mappings = mappings or []       # list of mapping dicts
@@ -86,7 +89,7 @@ class LLMOutputParser:
         return "same" if current_bytes == desired_bytes else "different"
 
     def set_variable_if_changed(
-        self, var_name, desired_bytes, dimensions=None, delay=0.0
+        self, var_name, desired_bytes, dimensions=None, delay=0.0, force_write=False
     ):
         """
         R2: Only send a SET command if the host value differs.
@@ -103,15 +106,32 @@ class LLMOutputParser:
             else "different"
         )
 
-        print(f"[R2 LIVE] {var_name}: comparison={result}")
+        log("[R2]", f"{var_name}: comparison={result}")
 
         if result == "unknown":
             return "failed"
 
-        if result == "same":
+        if result == "same" and not force_write:
             return "skipped"
 
         meta = self.host_dict[var_name]
+        if self.condition_engine is not None:
+            current_state = {var_name: self._decode_host_value(var_name, previous_value)}
+            for rule in self.condition_engine.rules.get(var_name, []):
+                other = rule.get("other")
+                if other and other not in current_state:
+                    other_bytes = self.read_host_value(other, [])
+                    if other_bytes is not None:
+                        current_state[other] = self._decode_host_value(other, other_bytes)
+            violation = self.condition_engine.check(
+                var_name,
+                self._decode_host_value(var_name, desired_bytes),
+                current_state,
+            )
+            if violation:
+                log("[CONDITION]", violation)
+                self._say(violation, priority="critical")
+                return "failed"
 
         try:
             if delay:
@@ -132,8 +152,27 @@ class LLMOutputParser:
             var_name, previous_value, desired_bytes, list(dimensions or []),
             getattr(self.communication_client, "session_generation", self.session_generation),
         )
+        self._last_write_context = {
+            "previous_value": previous_value.hex(),
+            "dimensions": list(dimensions or []),
+            "session_generation": getattr(
+                self.communication_client, "session_generation", self.session_generation
+            ),
+        }
         log("[VERIFY_OK]", f"{var_name} matched requested value")
         return "sent"
+
+    def _decode_host_value(self, var_name, value_bytes):
+        type_code = self.host_dict[var_name].get("type", 3)
+        if type_code == 0:
+            return value_bytes.decode("utf-8", errors="replace")
+        if type_code in {1, 2, 3, 4}:
+            return int.from_bytes(value_bytes, "little", signed=True)
+        if type_code == 5:
+            return struct.unpack("<f", value_bytes)[0]
+        if type_code == 6:
+            return struct.unpack("<d", value_bytes)[0]
+        return int.from_bytes(value_bytes, "little", signed=False)
 
     # ------------------------------------------------------------------
     # Mapping helpers
@@ -189,7 +228,7 @@ class LLMOutputParser:
         if self.tts is not None:
             self.tts.say(message, priority=priority)
 
-    def _record_change(self, variable, value, common_name):
+    def _record_change(self, variable, value, common_name, status="verified"):
         if self.status_store is None:
             return
         try:
@@ -197,7 +236,11 @@ class LLMOutputParser:
                 variable,
                 value,
                 display_name=common_name,
+                status=status,
+                outcome=status,
+                **(self._last_write_context if status == "verified" else {}),
             )
+            self.status_store.update(last_outcome=status)
         except OSError as exc:
             log("[STATUS]", f"Unable to record requested change: {exc}")
 
@@ -251,6 +294,17 @@ class LLMOutputParser:
             return False
         self.undo_buffer.clear()
         log("[UNDO]", f"Restored {eligible.variable}")
+        if self.status_store is not None:
+            self.status_store.record_change(
+                eligible.variable,
+                self._decode_host_value(eligible.variable, eligible.previous_value),
+                display_name=eligible.variable,
+                status="undone",
+                outcome="undone",
+                dimensions=list(eligible.dimensions),
+                session_generation=eligible.session_generation,
+            )
+            self.status_store.update(last_outcome="undone")
         self._say("The last change was undone.", priority="normal")
         return True
 
@@ -274,7 +328,7 @@ class LLMOutputParser:
     # Main parsing
     # ------------------------------------------------------------------
 
-    def parse_LLM_output(self, LLM_Output, pending_pairs=None):
+    def parse_LLM_output(self, LLM_Output, pending_pairs=None, confidence_override=None):
         if pending_pairs is None:
             pending_pairs = []
 
@@ -294,13 +348,23 @@ class LLMOutputParser:
 
         match command_type:
             case "command":
-                confidence = float(data.get("confidence", 1.0))
+                confidence = float(
+                    data.get(
+                        "confidence",
+                        1.0 if confidence_override is None else confidence_override,
+                    )
+                )
                 if confidence < self.confidence_threshold:
                     log("[LOW_CONFIDENCE]", f"Rejected confidence={confidence:.3f}")
                     self._say("I did not catch that. Please repeat.", priority="critical")
                     return False
                 keys = data.get("parameters_keys", [])
                 values = data.get("parameters_values", [])
+                command_meta = {
+                    key: data.get(key)
+                    for key in ("delay", "critical", "toggle", "state_variable")
+                    if key in data
+                }
                 if not keys or len(keys) != len(values):
                     self._say("Command incomplete: a variable or value is missing.", priority="critical")
                     return False
@@ -356,7 +420,8 @@ class LLMOutputParser:
                 set_count = 0
                 for alias_key, base_name, value, indices in all_pairs:
                     if not self.set_llm_variable(
-                        base_name, value, indices=indices, alias_name=alias_key
+                        base_name, value, indices=indices, alias_name=alias_key,
+                        command_meta=command_meta,
                     ):
                         log("[MULTI_STOP]", f"Stopped after {set_count} completed action(s)")
                         return False
@@ -516,7 +581,11 @@ class LLMOutputParser:
     # Variable setter with dimensions
     # ------------------------------------------------------------------
 
-    def set_llm_variable(self, var_name, value, list_type=0, indices=None, alias_name=None):
+    def set_llm_variable(
+        self, var_name, value, list_type=0, indices=None, alias_name=None,
+        command_meta=None,
+    ):
+        command_meta = command_meta or {}
         # Some LLM keys may be aliases that refer to a specific element of an
         # underlying array variable. For example:
         #   ENGINE_1_FLAME -> MALF.FLAME_OUT[0]
@@ -578,13 +647,12 @@ class LLMOutputParser:
             critical = bool(m.get("critical")) or bool(
                 re.search(r"(malf|fail|fire|emer)", m.get("command_name", ""), re.I)
             )
+            toggle = bool(m.get("toggle")) or target_var.endswith("TOGGLE_REQ")
+            state_variable = m.get("state_variable")
 
             if target_var not in self.host_dict:
                 log("[VARIABLE_ERROR]", f"{target_var} not found in dictionary")
                 self._say(f"{target_var} not found in dictionary", priority="critical")
-                return False
-
-            if critical and not self._confirm_critical(m.get("command_name") or target_var):
                 return False
 
             var_meta    = self.host_dict[target_var]
@@ -622,24 +690,54 @@ class LLMOutputParser:
                         self._say(f"Index out of range for {common_name}", priority="critical")
                         return False
 
+            if toggle:
+                if not state_variable or state_variable not in self.host_dict:
+                    self._say(
+                        f"Blocked {common_name}: no readable malfunction state variable is configured.",
+                        priority="critical",
+                    )
+                    return False
+                state_meta = self.host_dict[state_variable]
+                state_indices = index_list if state_meta.get("num_dims") else []
+                state_bytes = self.read_host_value(state_variable, state_indices)
+                if state_bytes is None:
+                    self._say(
+                        f"Blocked {common_name}: current malfunction state is unavailable.",
+                        priority="critical",
+                    )
+                    return False
+                active = bool(self._decode_host_value(state_variable, state_bytes))
+                if active == value_bool:
+                    self._say(f"No change. {common_name} is already in the requested state.")
+                    return True
+
+            if critical and not self._confirm_critical(
+                f"{m.get('command_name') or target_var}; target {target_var}; "
+                f"index {idx if idx is not None else 'scalar'}; value {malf_value}"
+            ):
+                return False
+
             # Check Before Set
             result = self.set_variable_if_changed(
                 target_var,
                 value_bytes,
                 dimensions=index_list,
                 delay=delay or 0.0,
+                force_write=toggle,
             )
 
             if result == "skipped":
                 log("[R2]", f"Skipped {target_var}: already at requested value")
+                self._record_change(target_var, malf_value, common_name, "skipped")
                 self._say(
-                    f"{common_name} is already set to {value}",
-                    priority="bulk"
+                    f"No change. {common_name} is already set to {value}",
+                    priority="normal"
                 )
                 return True
 
             if result == "failed":
                 log("[R2]", f"Unable to verify or set {target_var}")
+                self._record_change(target_var, malf_value, common_name, "failed")
                 self._say(
                     f"Unable to verify or set {common_name}",
                     priority="critical"
@@ -804,23 +902,52 @@ class LLMOutputParser:
             # Scalar variable: no indices
             index_list = []
 
+        if command_meta.get("toggle"):
+            state_variable = command_meta.get("state_variable")
+            if not state_variable or state_variable not in self.host_dict:
+                self._say(
+                    f"Toggle state is not configured for {common_name}.",
+                    priority="critical",
+                )
+                return False
+            current_state = self.read_host_value(state_variable, [])
+            if current_state is None or value_bool is None:
+                self._say(
+                    f"Unable to verify the current state of {common_name}.",
+                    priority="critical",
+                )
+                return False
+            state_active = bool(self._decode_host_value(state_variable, current_state))
+            if state_active == value_bool:
+                self._say(f"No change. {common_name} is already in the requested state.")
+                return True
+
+        if command_meta.get("critical") and not self._confirm_critical(
+            f"{common_name}, value {value}"
+        ):
+            return False
+
         # Check Before Set
         result = self.set_variable_if_changed(
             var_name,
             value_bytes,
-            dimensions=index_list
+            dimensions=index_list,
+            delay=float(command_meta.get("delay") or 0.0),
+            force_write=bool(command_meta.get("toggle")),
         )
 
         if result == "skipped":
             log("[R2]", f"Skipped {var_name}: already at requested value")
+            self._record_change(var_name, value, common_name, "skipped")
             self._say(
-                f"{common_name} is already set to {value}",
-                priority="bulk"
+                f"No change. {common_name} is already set to {value}",
+                priority="normal"
             )
             return True
 
         if result == "failed":
             log("[R2]", f"Unable to verify or set {var_name}")
+            self._record_change(var_name, value, common_name, "failed")
             self._say(
                 f"Unable to verify or set {common_name}",
                 priority="critical"

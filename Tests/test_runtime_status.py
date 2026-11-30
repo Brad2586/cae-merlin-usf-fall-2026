@@ -29,7 +29,8 @@ class RuntimeStatusTests(unittest.TestCase):
                 saved["requested_changes"][0]["variable"],
                 "MODE_IF.ALT_FRZ_REQ",
             )
-            self.assertEqual(saved["requested_changes"][0]["status"], "requested")
+            self.assertEqual(saved["requested_changes"][0]["status"], "verified")
+            self.assertTrue(saved["requested_changes"][0]["id"])
 
     def test_change_history_is_bounded(self):
         with tempfile.TemporaryDirectory() as directory:

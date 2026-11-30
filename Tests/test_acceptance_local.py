@@ -1,0 +1,280 @@
+import json
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "Pipeline"))
+sys.path.insert(0, str(ROOT))
+
+from audio_pipeline import AudioPipeline
+from command_control import CommandMutex, UndoBuffer
+from condition_engine import ConditionEngine
+from parse_llm_output import LLMOutputParser
+from command_registry import CommandRegistry
+from readiness import check_runtime_readiness
+import logger as merlin_logger
+from Dashboard.settings_model import SettingsModel
+from Tools.audit_critical_catalog import audit
+from Tools.command_generator import add_command, parse_value
+
+
+class Speaker:
+    def __init__(self):
+        self.messages = []
+
+    def say(self, message, priority="normal"):
+        self.messages.append((time.monotonic(), message, priority))
+
+
+class ReplyAudio:
+    def __init__(self, reply):
+        self.reply = reply
+
+    def listen_for_reply(self, timeout=5.0):
+        return self.reply
+
+
+class StatefulClient:
+    def __init__(self, values):
+        self.values = dict(values)
+        self.calls = []
+        self.session_generation = 1
+
+    def request_update(self, _list_type, variables):
+        return {
+            item["name"]: {"value": self.values[item["name"]]}
+            for item in variables if item["name"] in self.values
+        }
+
+    def set_variable(self, _list_type, var_index, value, dimensions=None):
+        self.calls.append((var_index, value, list(dimensions or [])))
+        for name, metadata in self.host.items():
+            if metadata["index"] == var_index:
+                self.values[name] = value
+                break
+
+
+def parser_for(values, metadata, **kwargs):
+    client = StatefulClient(values)
+    client.host = metadata
+    speaker = Speaker()
+    parser = LLMOutputParser(
+        client, metadata, None, None, speaker, None, **kwargs
+    )
+    return parser, client, speaker
+
+
+class SafetyAcceptanceTests(unittest.TestCase):
+    def test_t2_2_equal_value_feedback_starts_under_one_second(self):
+        host = {"A": {"list_type": 0, "index": 1, "type": 1, "num_dims": 0, "dimensions": [], "common_name": "A"}}
+        parser, client, speaker = parser_for({"A": b"\x01"}, host)
+        started = time.monotonic()
+        self.assertTrue(parser.set_llm_variable("A", True))
+        self.assertEqual(client.calls, [])
+        self.assertLess(speaker.messages[0][0] - started, 1.0)
+        self.assertIn("No change", speaker.messages[0][1])
+
+    def test_t2_3_forty_toggle_transitions(self):
+        host = {
+            "REQUEST": {"list_type": 0, "index": 1, "type": 1, "num_dims": 0, "dimensions": [], "common_name": "Request"},
+            "STATE": {"list_type": 0, "index": 2, "type": 1, "num_dims": 0, "dimensions": [], "common_name": "State"},
+        }
+        for _ in range(10):
+            for current, requested in ((False, False), (False, True), (True, False), (True, True)):
+                parser, client, _speaker = parser_for(
+                    {"REQUEST": b"\x00", "STATE": bytes([current])}, host
+                )
+                self.assertTrue(parser.set_llm_variable(
+                    "REQUEST", requested,
+                    command_meta={"toggle": True, "state_variable": "STATE"},
+                ))
+                self.assertEqual(len(client.calls), 0 if current == requested else 1)
+
+    def test_t2_8_undo_boundaries_and_conflict(self):
+        now = [0.0]
+        undo = UndoBuffer(clock=lambda: now[0])
+        undo.remember("A", b"\x00", b"\x01", [], 1)
+        for moment in (1.0, 29.0):
+            now[0] = moment
+            self.assertIsNotNone(undo.eligible(b"\x01", 1))
+        now[0] = 30.01
+        self.assertIsNone(undo.eligible(b"\x01", 1))
+        undo.remember("A", b"\x00", b"\x01", [], 1)
+        self.assertIsNone(undo.eligible(b"\x00", 1))
+        self.assertIsNone(undo.eligible(b"\x01", 2))
+
+    def test_t2_10_verification_matrix_and_t2_11_stop(self):
+        host = {
+            name: {"list_type": 0, "index": index, "type": 1, "num_dims": 0, "dimensions": [], "common_name": name}
+            for index, name in enumerate(("A", "B", "C"), 1)
+        }
+        parser, client, _speaker = parser_for({"A": b"\x00", "B": b"\x00", "C": b"\x00"}, host)
+        client.values["B"] = b"\x00"
+        original_set = client.set_variable
+
+        def fail_second(list_type, var_index, value, dimensions=None):
+            if var_index == 2:
+                client.calls.append((var_index, value, []))
+                return
+            original_set(list_type, var_index, value, dimensions)
+
+        client.set_variable = fail_second
+        payload = json.dumps({
+            "Type": "command",
+            "parameters_keys": ["A", "B", "C"],
+            "parameters_values": [True, True, True],
+        })
+        self.assertFalse(parser.parse_LLM_output(payload))
+        self.assertEqual([call[0] for call in client.calls], [1, 2])
+
+    def test_t2_6_confirmation_and_t2_7_confidence(self):
+        host = {"A": {"list_type": 0, "index": 1, "type": 1, "num_dims": 0, "dimensions": [], "common_name": "A"}}
+        payload = json.dumps({
+            "Type": "command", "parameters_keys": ["A"],
+            "parameters_values": [True], "critical": True, "confidence": 0.8,
+        })
+        for reply, expected_calls in (("confirm", 1), ("no", 0), ("", 0), ("confirm engine two", 0)):
+            parser, client, _speaker = parser_for({"A": b"\x00"}, host)
+            parser.audio_pipeline = ReplyAudio(reply)
+            parser.parse_LLM_output(payload)
+            self.assertEqual(len(client.calls), expected_calls)
+        for _ in range(200):
+            parser, client, _speaker = parser_for({"A": b"\x00"}, host)
+            accepted = parser.parse_LLM_output(json.dumps({
+                "Type": "command", "parameters_keys": ["A"],
+                "parameters_values": [True], "confidence": 0.8,
+            }))
+            self.assertTrue(accepted)
+        parser, client, speaker = parser_for({"A": b"\x00"}, host)
+        self.assertFalse(parser.parse_LLM_output(json.dumps({
+            "Type": "command", "parameters_keys": ["A"],
+            "parameters_values": [True], "confidence": 0.59,
+        })))
+        self.assertEqual(client.calls, [])
+        self.assertIn("repeat", speaker.messages[0][1].casefold())
+
+
+class ConditionAcceptanceTests(unittest.TestCase):
+    def test_t3_2_fifteen_violations_make_zero_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "conditions.json"
+            path.write_text(json.dumps({"conditions": [
+                {"id": "req", "variable": "A", "type": "requires", "other": "B", "state": 1, "message": "B required"},
+                {"id": "exc", "variable": "C", "type": "excludes", "other": "B", "state": 1, "message": "B excludes C"},
+                {"id": "trans", "variable": "D", "type": "transitions", "allowed": [[0, 1]], "message": "transition blocked"},
+            ]}), encoding="utf-8")
+            engine = ConditionEngine(path, {"A", "B", "C", "D"})
+            host = {
+                name: {"list_type": 0, "index": index, "type": 1, "num_dims": 0, "dimensions": [], "common_name": name}
+                for index, name in enumerate(("A", "B", "C", "D"), 1)
+            }
+            cases = [("A", b"\x01", {"A": b"\x00", "B": b"\x00"})] * 5
+            cases += [("C", b"\x01", {"C": b"\x00", "B": b"\x01"})] * 5
+            cases += [("D", b"\x00", {"D": b"\x01"})] * 5
+            for variable, desired, values in cases:
+                parser, client, speaker = parser_for(values, host, condition_engine=engine)
+                self.assertEqual(parser.set_variable_if_changed(variable, desired), "failed")
+                self.assertEqual(client.calls, [])
+                self.assertTrue(speaker.messages)
+
+
+class ToolAndDashboardAcceptanceTests(unittest.TestCase):
+    def test_t6_2_two_hundred_suppression_operations_under_50ms(self):
+        pipeline = AudioPipeline.__new__(AudioPipeline)
+        pipeline.noise_reduction_enabled = True
+        pipeline.highpass_cutoff_hz = 100.0
+        pipeline._ambient_samples = 1
+        pipeline.ambient_rms = 100.0
+        pipeline.noise_gate_multiplier = 1.8
+        audio = np.sin(np.linspace(0, 20, 1600)).astype(np.float32)
+        durations = []
+        for _ in range(200):
+            started = time.perf_counter()
+            pipeline._reduce_noise(audio)
+            durations.append(time.perf_counter() - started)
+        self.assertLessEqual(max(durations), 0.050)
+
+    def test_t5_2_twenty_invalid_records(self):
+        invalid = [
+            ("boolean", value) for value in ("maybe", "2", "", "enabled-ish")
+        ] + [
+            ("int8", value) for value in ("128", "-129", "1.5", "x")
+        ] + [
+            ("int16", value) for value in ("32768", "-32769", "x", "1.2")
+        ] + [
+            ("pointer", value) for value in ("-1", "x", "1.1", "")
+        ] + [
+            ("float", value) for value in ("x", "", "one", "1,2")
+        ]
+        self.assertEqual(len(invalid), 20)
+        for kind, value in invalid:
+            with self.assertRaises((ValueError, TypeError)):
+                parse_value(value, kind)
+
+    def test_settings_validate_and_save_atomically(self):
+        source = ROOT / "config" / "config.json"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config.json"
+            path.write_bytes(source.read_bytes())
+            model = SettingsModel(path)
+            values = model.values()
+            values["safety.confidence_threshold"] = "0.7"
+            model.save(values, json.dumps(model.data["variable_range"]))
+            self.assertEqual(json.loads(path.read_text())["safety"]["confidence_threshold"], 0.7)
+            with self.assertRaises(ValueError):
+                model.save({**values, "safety.confidence_threshold": "2"}, "{}")
+            self.assertEqual(json.loads(path.read_text())["safety"]["confidence_threshold"], 0.7)
+
+    def test_s1_3_range_reason_and_sn5_missing_assets(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "commands.json"
+            path.write_text(json.dumps({"commands": [{
+                "name": "Set volume", "variable": "V",
+                "value": {"param": True}, "range": [0, 1],
+                "phrases": ["set volume to {value} percent"],
+            }]}), encoding="utf-8")
+            error = CommandRegistry(path).match("set volume to 101 percent")
+            self.assertEqual(error["Type"], "error")
+            self.assertIn("0 through 1", error["message"])
+        faults = check_runtime_readiness({})
+        self.assertGreaterEqual(len(faults), 5)
+
+    def test_sn6_default_logging_redacts_transcripts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "privacy.log"
+            with mock.patch.object(merlin_logger, "_log_file_path", str(path)), \
+                 mock.patch.object(
+                     merlin_logger, "get_logging_settings",
+                     return_value={"retain_transcripts": False},
+                 ):
+                merlin_logger.log("[TRANSCRIPTION_AFTER]", "secret spoken command")
+                merlin_logger.log("[LLM_OUTPUT]", "secret model output")
+            content = path.read_text(encoding="utf-8")
+            self.assertNotIn("secret spoken command", content)
+            self.assertNotIn("secret model output", content)
+            self.assertIn("redacted", content)
+
+    def test_critical_catalog_and_tutorial(self):
+        errors = audit(ROOT / "config" / "mapping.xml", ROOT / "config" / "voice_commands.json")
+        self.assertEqual(errors, [])
+        tutorial = (ROOT / "Dashboard" / "tutorial.txt").read_text(encoding="utf-8")
+        for topic in ("Start Merlin", "Critical commands", "Undo", "Settings", "Troubleshooting", "Privacy"):
+            self.assertIn(topic, tutorial)
+
+    def test_sn7_overlap_rejected_without_queue(self):
+        gate = CommandMutex()
+        owner = gate.try_acquire()
+        rejected = [gate.try_acquire() for _ in range(20)]
+        self.assertEqual(rejected, [None] * 20)
+        gate.release(owner)
+        self.assertIsNotNone(gate.try_acquire())
+
+
+if __name__ == "__main__":
+    unittest.main()

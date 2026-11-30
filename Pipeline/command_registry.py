@@ -166,6 +166,11 @@ class CommandRegistry:
                 raw_value = (element.findtext("value") or "").strip()
                 alias = (element.findtext("alias") or "").strip()
                 action = (element.findtext("action") or "").strip().lower()
+                delay_text = (element.findtext("time") or "0").strip()
+                critical_text = (element.findtext("critical") or "").strip().casefold()
+                toggle_text = (element.findtext("toggle") or "").strip().casefold()
+                state_variable = (element.findtext("state_variable") or "").strip()
+                index_text = (element.findtext("index") or "").strip()
                 if not name or not variable or not raw_value:
                     continue
                 try:
@@ -177,6 +182,16 @@ class CommandRegistry:
                         value = raw_value
 
                 phrases = mapping_phrase_variants(name)
+                critical = critical_text in {"1", "true", "yes"} or bool(
+                    re.search(r"(malf|fail|fire|emer)", name, re.I)
+                )
+                metadata = {
+                    "delay": float(delay_text),
+                    "critical": critical,
+                    "toggle": toggle_text in {"1", "true", "yes"},
+                    "state_variable": state_variable or None,
+                    "indices": [int(index_text)] if index_text else None,
+                }
                 fire_name = _ENGINE_FIRE_NAME.match(name)
                 malfunction_name = _ENGINE_MALFUNCTION_NAME.match(name)
                 if fire_name and alias:
@@ -187,6 +202,7 @@ class CommandRegistry:
                         "phrases": phrases,
                         "variable": alias,
                         "value": enabled,
+                        **metadata,
                     }
                     if enabled:
                         flame_enable_aliases.append(alias)
@@ -205,6 +221,7 @@ class CommandRegistry:
                         "phrases": phrases,
                         "variable": variable,
                         "value": value,
+                        **metadata,
                     }
                     if action:
                         mapped_command["action"] = action
@@ -274,15 +291,24 @@ class CommandRegistry:
                             + (" percent" if percent_value else "")
                         )
                     )
-                except ValueError:
-                    return None
+                except ValueError as exc:
+                    return {
+                        "Type": "error",
+                        "message": f"Invalid numeric value: {exc}",
+                    }
                 value_definition = candidate.get("value", {})
                 bounds = candidate.get("range") or (
                     value_definition.get("range")
                     if isinstance(value_definition, dict) else None
                 )
                 if bounds and not (bounds[0] <= parsed_value <= bounds[1]):
-                    return None
+                    return {
+                        "Type": "error",
+                        "message": (
+                            f"Value {parsed_value} is out of range. "
+                            f"Permitted range is {bounds[0]} through {bounds[1]}."
+                        ),
+                    }
                 command = candidate
                 break
         if command is None:
@@ -290,12 +316,13 @@ class CommandRegistry:
 
         parameters = command.get("parameters")
         if parameters:
-            return {
+            output = {
                 "Type": "command",
                 "command_name": command.get("name", "Generated command"),
                 "parameters_keys": [item["variable"] for item in parameters],
                 "parameters_values": [item["value"] for item in parameters],
             }
+            return self._with_metadata(output, command)
 
         output: dict[str, Any] = {
             "Type": "command",
@@ -310,4 +337,11 @@ class CommandRegistry:
             output["parameters_meta"] = [
                 {"key": command["variable"], "indices": indices}
             ]
+        return self._with_metadata(output, command)
+
+    @staticmethod
+    def _with_metadata(output: dict[str, Any], command: dict[str, Any]) -> dict[str, Any]:
+        for key in ("delay", "critical", "toggle", "state_variable", "confidence"):
+            if key in command:
+                output[key] = command[key]
         return output

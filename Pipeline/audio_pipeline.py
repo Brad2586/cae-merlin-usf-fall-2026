@@ -50,6 +50,7 @@ class AudioPipeline:
         self.highpass_cutoff_hz = min(max(float(highpass_cutoff_hz), 0.0), 3000.0)
         self.ambient_rms = 0.0
         self._ambient_samples = 0
+        self.last_confidence = 1.0
 
         # faster whisper initialization
         try:
@@ -278,7 +279,17 @@ class AudioPipeline:
             beam_size=self.whisper_beam_size,
             condition_on_previous_text=False,
             vad_filter=True)
+        segments = list(segments)
         text = "".join(seg.text for seg in segments)
+        if segments:
+            scores = [
+                max(0.0, min(1.0, math.exp(float(getattr(seg, "avg_logprob", 0.0)))
+                             * (1.0 - float(getattr(seg, "no_speech_prob", 0.0)))))
+                for seg in segments
+            ]
+            self.last_confidence = sum(scores) / len(scores)
+        else:
+            self.last_confidence = 0.0
         log("[TRANSCRIPTION_BEFORE]", text)
         text = self.normalizer.normalize(text)
 
@@ -295,6 +306,16 @@ class AudioPipeline:
         transcribe_time = time.time() - start
         log("[TRANSCRIPTION_AFTER]", transcription, transcribe_time)
         return transcription
+
+    def listen_for_reply(self, timeout=5.0):
+        """Capture a short confirmation response without another wake word."""
+        original_timeout = self.speech_start_timeout
+        self.speech_start_timeout = min(max(float(timeout), 0.5), 5.0)
+        try:
+            audio = self.record_until_silence()
+            return self.transcribe(audio).strip().lower().rstrip(".")
+        finally:
+            self.speech_start_timeout = original_timeout
 
     def close(self):
         self.stream.stop_stream()

@@ -1,0 +1,28 @@
+MERLIN QUICK START
+
+1. Start the simulator tools
+Use Configure Paths once, then launch DemoHost and IOS. These buttons only start the sponsor-provided programs; Merlin does not modify them.
+
+2. Start Merlin
+Select Start Merlin and wait until Merlin and Simulator Server both show green. If startup is blocked, read the message and open Logs for the specific missing model, configuration, or microphone.
+
+3. Give a command
+Say “Merlin”, pause briefly, then use a configured command phrase. The History tab shows verified changes, no-change skips, failures, and undo events. Full transcripts are hidden by default for privacy.
+
+4. Critical commands
+Malfunction, failure, fire, and emergency commands are read back. Say “confirm” within five seconds. Any other response or timeout cancels the command with no host write. Toggle commands are blocked unless a readable state variable is configured.
+
+5. Undo
+Say “Merlin, undo” within 30 seconds. Merlin restores only the most recent verified eligible change. Undo is refused after reconnect, expiry, or an external simulator-state change.
+
+6. Settings
+Common settings include model mode, spoken feedback, confidence, audio sensitivity, and reconnect. Advanced settings include host timing, privacy diagnostics, and numeric variable ranges. Save validates and atomically writes config.json. Restart Merlin to apply changes.
+
+7. Add commands
+Run Tools/command_generator.py. Use {value} in a parameterized phrase. The generator rejects phrase collisions and invalid fields and rolls back all affected files if any write fails. Restart Merlin after adding a command.
+
+8. Troubleshooting
+Open Logs and check the dashboard message. Reconnecting uses 1, 2, 4, then 5-second delays. Interrupted commands are discarded and never replayed. The manual IOS remains available.
+
+9. Privacy and maintenance
+Raw audio is not stored. Full transcripts remain off unless diagnostic retention is explicitly enabled. Before distribution, run Tools/license_scan.py and have an authorized human review unresolved licenses.

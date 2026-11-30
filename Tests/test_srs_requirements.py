@@ -33,7 +33,10 @@ class RuntimeRequirementTests(unittest.TestCase):
             }]}), encoding="utf-8")
             output = CommandRegistry(path).match("set volume to thirty four percent")
             self.assertEqual(output["parameters_values"], [0.34])
-            self.assertIsNone(CommandRegistry(path).match("set volume to 101 percent"))
+            self.assertEqual(
+                CommandRegistry(path).match("set volume to 101 percent")["Type"],
+                "error",
+            )
             registry = CommandRegistry(path)
             for value in range(101):
                 matched = registry.match(f"set volume to {value} percent")
