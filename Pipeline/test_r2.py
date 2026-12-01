@@ -244,9 +244,12 @@ def test_fire_sets_flameout_and_malfunction_sets_toggle():
                 "dimensions": dimensions,
             })
             if var_index == 4:
-                updated = bytearray(self.values["MALF.FLAME_OUT"])
-                updated[(dimensions or [0])[0]] = value[0]
-                self.values["MALF.FLAME_OUT"] = bytes(updated)
+                if dimensions:
+                    updated = bytearray(self.values["MALF.FLAME_OUT"])
+                    updated[dimensions[0]] = value[0]
+                    self.values["MALF.FLAME_OUT"] = bytes(updated)
+                else:
+                    self.values["MALF.FLAME_OUT"] = value
             else:
                 self.values["MALF_IF.TOGGLE_REQ"] = value
 
@@ -313,8 +316,8 @@ def test_fire_sets_flameout_and_malfunction_sets_toggle():
     assert not parser.set_llm_variable(
         "MALF_IF.TOGGLE_REQ", True, alias_name="ENGINE_1_MALF"
     )
-    assert client.calls[0]["value"] == b"\x01"
-    assert client.calls[0]["dimensions"] == [0]
+    assert client.calls[0]["value"] == b"\x01\x00\x00\x00"
+    assert client.calls[0]["dimensions"] == []
     assert client.calls[0]["index"] == 4
     assert len(client.calls) == 1
     print("Fire versus malfunction routing test passed!")

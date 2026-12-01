@@ -51,6 +51,94 @@ class DashboardLaunchTests(unittest.TestCase):
             )
 
 
+class FireMalfunctionArrayTests(unittest.TestCase):
+    def test_each_engine_updates_its_bit_and_preserves_the_other_engines(self):
+        class ArrayClient:
+            session_generation = 1
+
+            def __init__(self):
+                self.value = b"\x00\x00\x00\x00"
+                self.calls = []
+
+            def request_update(self, _list_type, _variables):
+                return {"MALF.FLAME_OUT": {"value": self.value}}
+
+            def set_variable(self, _list_type, _var_index, value, dimensions=None):
+                self.calls.append((value, list(dimensions or [])))
+                self.value = value
+
+        class ConfirmingAudio:
+            def listen_for_reply(self, timeout=5.0):
+                return "confirm"
+
+        client = ArrayClient()
+        mappings = []
+        for engine_index in range(4):
+            for action, value in (("enable", 1), ("disable", 0)):
+                mappings.append({
+                    "alias": f"ENGINE_{engine_index + 1}_FLAME",
+                    "action": action,
+                    "variable": "MALF.FLAME_OUT",
+                    "value": value,
+                    "index": engine_index,
+                    "time": 0,
+                    "command_name": (
+                        f"{action.title()} Engine {engine_index + 1} Fire Malfunction"
+                    ),
+                    "critical": True,
+                })
+        parser = LLMOutputParser(
+            client,
+            {
+                "MALF.FLAME_OUT": {
+                    "list_type": 0,
+                    "index": 4,
+                    "type": 1,
+                    "num_dims": 1,
+                    "dimensions": [4],
+                    "common_name": "Engine Fire Malfunction",
+                }
+            },
+            None,
+            ConfirmingAudio(),
+            Speaker(),
+            None,
+            mappings=mappings,
+        )
+
+        for engine_index in range(4):
+            alias = f"ENGINE_{engine_index + 1}_FLAME"
+            self.assertTrue(
+                parser.set_llm_variable(
+                    "MALF.FLAME_OUT", True, alias_name=alias
+                )
+            )
+            expected = bytes(1 if i <= engine_index else 0 for i in range(4))
+            self.assertEqual(client.value, expected)
+            self.assertEqual(client.calls[-1], (expected, []))
+
+        for engine_index in range(4):
+            alias = f"ENGINE_{engine_index + 1}_FLAME"
+            self.assertTrue(
+                parser.set_llm_variable(
+                    "MALF.FLAME_OUT", False, alias_name=alias
+                )
+            )
+            expected = bytes(0 if i <= engine_index else 1 for i in range(4))
+            self.assertEqual(client.value, expected)
+            self.assertEqual(client.calls[-1], (expected, []))
+
+        self.assertTrue(
+            parser.set_llm_variable(
+                "MALF.FLAME_OUT", True, alias_name="ENGINE_1_FLAME"
+            )
+        )
+        self.assertEqual(client.value, b"\x01\x00\x00\x00")
+        self.assertTrue(parser.undo_last())
+        self.assertEqual(client.value, b"\x00\x00\x00\x00")
+        self.assertEqual(client.calls[-1], (b"\x00\x00\x00\x00", []))
+
+
 class ReplyAudio:
     def __init__(self, reply):
         self.reply = reply

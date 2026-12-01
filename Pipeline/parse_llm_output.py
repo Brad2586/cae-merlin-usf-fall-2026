@@ -38,6 +38,24 @@ class LLMOutputParser:
         self.mappings = mappings or []       # list of mapping dicts
         self.alias_to_name = alias_to_name or {}  # alias -> canonical name
 
+    def _read_host_bytes(self, var_name):
+        """Return the complete current byte value for a host variable."""
+        if var_name not in self.host_dict:
+            return None
+        var_meta = self.host_dict[var_name]
+        variables = [{
+            "name": var_name, "index": var_meta["index"],
+            "type": var_meta["type"], "num_dims": var_meta.get("num_dims", 0),
+            "dimensions": list(var_meta.get("dimensions", [])),
+        }]
+        try:
+            updates = self.communication_client.request_update(
+                var_meta["list_type"], variables
+            )
+            return updates[var_name]["value"]
+        except (OSError, ValueError, IndexError, KeyError, TypeError):
+            return None
+
     def read_host_value(self, var_name, dimensions=None):
         """Return a fresh scalar/array-element value, or None on any read error."""
         if var_name not in self.host_dict:
@@ -51,16 +69,10 @@ class LLMOutputParser:
         if any(not isinstance(index, int) or not 0 <= index < size
                for index, size in zip(indices, sizes)):
             return None
-        variables = [{
-            "name": var_name, "index": var_meta["index"],
-            "type": var_meta["type"], "num_dims": num_dims,
-            "dimensions": sizes,
-        }]
+        current_bytes = self._read_host_bytes(var_name)
+        if current_bytes is None:
+            return None
         try:
-            updates = self.communication_client.request_update(
-                var_meta["list_type"], variables
-            )
-            current_bytes = updates[var_name]["value"]
             if num_dims:
                 total_elements = 1
                 for size in sizes:
@@ -76,6 +88,70 @@ class LLMOutputParser:
             return current_bytes
         except (OSError, ValueError, IndexError, KeyError, TypeError):
             return None
+
+    def set_array_element_if_changed(
+        self, var_name, desired_bytes, indices, delay=0.0
+    ):
+        """Read-modify-write an array so the host receives its complete value."""
+        meta = self.host_dict[var_name]
+        sizes = list(meta.get("dimensions", []))
+        if len(indices) != len(sizes):
+            return "failed"
+
+        current = self._read_host_bytes(var_name)
+        total_elements = 1
+        for size in sizes:
+            total_elements *= size
+        if (
+            current is None
+            or total_elements <= 0
+            or len(current) % total_elements
+        ):
+            return "failed"
+
+        element_size = len(current) // total_elements
+        if len(desired_bytes) != element_size:
+            return "failed"
+        flat_index = 0
+        for index, size in zip(indices, sizes):
+            if not 0 <= index < size:
+                return "failed"
+            flat_index = flat_index * size + index
+        start = flat_index * element_size
+        if current[start:start + element_size] == desired_bytes:
+            return "skipped"
+
+        updated = bytearray(current)
+        updated[start:start + element_size] = desired_bytes
+        updated_bytes = bytes(updated)
+        try:
+            if delay:
+                time.sleep(float(delay))
+            self.communication_client.set_variable(
+                meta["list_type"],
+                meta["index"],
+                value=updated_bytes,
+                dimensions=[],
+            )
+        except (OSError, ConnectionError):
+            return "failed"
+        if self._read_host_bytes(var_name) != updated_bytes:
+            log("[VERIFY_UNKNOWN]", f"{var_name} full array did not verify after write")
+            return "failed"
+
+        session_generation = getattr(
+            self.communication_client, "session_generation", self.session_generation
+        )
+        self.undo_buffer.remember(
+            var_name, current, updated_bytes, [], session_generation
+        )
+        self._last_write_context = {
+            "previous_value": current.hex(),
+            "dimensions": list(indices),
+            "session_generation": session_generation,
+        }
+        log("[VERIFY_OK]", f"{var_name} matched requested array value")
+        return "sent"
 
     def check_host_value(self, var_name, desired_bytes, dimensions=None):
         """
@@ -266,7 +342,13 @@ class LLMOutputParser:
         if record is None:
             self._say("There is no eligible change to undo.", priority="critical")
             return False
-        current = self.read_host_value(record.variable, list(record.dimensions))
+        record_meta = self.host_dict[record.variable]
+        whole_array = bool(record_meta.get("num_dims")) and not record.dimensions
+        current = (
+            self._read_host_bytes(record.variable)
+            if whole_array
+            else self.read_host_value(record.variable, list(record.dimensions))
+        )
         eligible = (
             self.undo_buffer.eligible(
                 current,
@@ -289,7 +371,12 @@ class LLMOutputParser:
         except (OSError, ConnectionError):
             self._say("Unable to undo while the simulator is disconnected.", priority="critical")
             return False
-        if self.read_host_value(eligible.variable, list(eligible.dimensions)) != eligible.previous_value:
+        restored = (
+            self._read_host_bytes(eligible.variable)
+            if whole_array
+            else self.read_host_value(eligible.variable, list(eligible.dimensions))
+        )
+        if restored != eligible.previous_value:
             self._say("The undo outcome could not be verified.", priority="critical")
             return False
         self.undo_buffer.clear()
@@ -718,13 +805,21 @@ class LLMOutputParser:
                 return False
 
             # Check Before Set
-            result = self.set_variable_if_changed(
-                target_var,
-                value_bytes,
-                dimensions=index_list,
-                delay=delay or 0.0,
-                force_write=toggle,
-            )
+            if num_dims > 0:
+                result = self.set_array_element_if_changed(
+                    target_var,
+                    value_bytes,
+                    index_list,
+                    delay=delay or 0.0,
+                )
+            else:
+                result = self.set_variable_if_changed(
+                    target_var,
+                    value_bytes,
+                    dimensions=index_list,
+                    delay=delay or 0.0,
+                    force_write=toggle,
+                )
 
             if result == "skipped":
                 log("[R2]", f"Skipped {target_var}: already at requested value")
