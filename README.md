@@ -174,6 +174,17 @@ Start it from the project root:
 python Dashboard/main.py
 ```
 
+On Windows, users can instead double-click `MerlinDashboard.exe` in the
+project root. To rebuild that executable after dashboard changes, run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File Dashboard\build_dashboard_exe.ps1
+```
+
+The build script installs PyInstaller for Python 3.11 when needed and creates a
+single windowed executable. Keep the executable in the project root so it can
+use the existing `config` and `Logs` folders.
+
 The dashboard shows:
 
 - Merlin, simulator-server, and active-model status

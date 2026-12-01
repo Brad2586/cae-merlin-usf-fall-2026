@@ -12,7 +12,20 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
+def _find_project_root() -> Path:
+    """Locate Merlin data both from source and a frozen executable."""
+    candidates = []
+    if getattr(sys, "frozen", False):
+        executable_dir = Path(sys.executable).resolve().parent
+        candidates.extend((executable_dir, executable_dir.parent))
+    candidates.append(Path(__file__).resolve().parent.parent)
+    for candidate in candidates:
+        if (candidate / "config" / "config.json").is_file():
+            return candidate
+    return candidates[0]
+
+
+PROJECT_ROOT = _find_project_root()
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -22,7 +35,12 @@ from Dashboard.settings_model import ADVANCED_FIELDS, COMMON_FIELDS, SettingsMod
 STATUS_PATH = PROJECT_ROOT / "Logs" / "runtime_status.json"
 CONFIG_PATH = PROJECT_ROOT / "config" / "dashboard.json"
 RUNTIME_CONFIG_PATH = PROJECT_ROOT / "config" / "config.json"
-TUTORIAL_PATH = Path(__file__).resolve().parent / "tutorial.txt"
+_bundle_root = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+TUTORIAL_PATH = (
+    _bundle_root / "Dashboard" / "tutorial.txt"
+    if getattr(sys, "frozen", False)
+    else Path(__file__).resolve().parent / "tutorial.txt"
+)
 
 BACKGROUND = "#0f172a"
 SURFACE = "#172033"
