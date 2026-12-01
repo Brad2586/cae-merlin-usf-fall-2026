@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import uuid
 from copy import deepcopy
 from datetime import datetime, timezone
@@ -158,7 +159,16 @@ class RuntimeStatus:
                 file_descriptor, "w", encoding="utf-8", newline="\n"
             ) as file:
                 file.write(payload)
-            os.replace(temporary_name, self.path)
+            for attempt in range(8):
+                try:
+                    os.replace(temporary_name, self.path)
+                    break
+                except PermissionError:
+                    if attempt == 7:
+                        raise
+                    # Windows can briefly deny replacement while the dashboard
+                    # has the current status file open for reading.
+                    time.sleep(min(0.01 * (2 ** attempt), 0.05))
         except Exception:
             try:
                 os.unlink(temporary_name)

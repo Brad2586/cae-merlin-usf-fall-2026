@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from Pipeline.runtime_status import RuntimeStatus
 
@@ -40,6 +41,37 @@ class RuntimeStatusTests(unittest.TestCase):
 
             changes = status.snapshot()["requested_changes"]
             self.assertEqual([change["value"] for change in changes], [2, 1])
+
+    def test_windows_replace_lock_is_retried(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "runtime_status.json"
+            status = RuntimeStatus(path)
+            real_replace = __import__("os").replace
+            attempts = 0
+
+            def intermittently_locked(source, destination):
+                nonlocal attempts
+                attempts += 1
+                if attempts < 3:
+                    raise PermissionError(5, "Access is denied", str(destination))
+                real_replace(source, destination)
+
+            with (
+                mock.patch(
+                    "Pipeline.runtime_status.os.replace",
+                    side_effect=intermittently_locked,
+                ),
+                mock.patch("Pipeline.runtime_status.time.sleep") as sleep,
+            ):
+                status.update(server_state="connected")
+
+            self.assertEqual(attempts, 3)
+            self.assertEqual(sleep.call_count, 2)
+            self.assertEqual(
+                json.loads(path.read_text(encoding="utf-8"))["server_state"],
+                "connected",
+            )
+            self.assertEqual(list(path.parent.glob(f".{path.name}.*.tmp")), [])
 
 
 if __name__ == "__main__":
