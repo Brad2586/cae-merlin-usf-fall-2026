@@ -20,6 +20,7 @@ from command_registry import CommandRegistry
 from readiness import check_runtime_readiness
 import logger as merlin_logger
 from Dashboard.settings_model import SettingsModel
+from Dashboard.main import _python_script_command
 from Tools.audit_critical_catalog import audit
 from Tools.command_generator import add_command, parse_value
 
@@ -30,6 +31,24 @@ class Speaker:
 
     def say(self, message, priority="normal"):
         self.messages.append((time.monotonic(), message, priority))
+
+
+class DashboardLaunchTests(unittest.TestCase):
+    def test_source_dashboard_uses_current_python(self):
+        script = ROOT / "Pipeline" / "main.py"
+        with mock.patch.object(sys, "frozen", False, create=True):
+            self.assertEqual(_python_script_command(script), [sys.executable, str(script)])
+
+    def test_frozen_dashboard_uses_python_instead_of_its_own_executable(self):
+        script = ROOT / "Pipeline" / "main.py"
+        with (
+            mock.patch.object(sys, "frozen", True, create=True),
+            mock.patch("Dashboard.main.shutil.which", return_value=r"C:\Python311\python.exe"),
+        ):
+            self.assertEqual(
+                _python_script_command(script),
+                [r"C:\Python311\python.exe", str(script)],
+            )
 
 
 class ReplyAudio:

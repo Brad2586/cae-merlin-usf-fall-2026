@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tkinter as tk
@@ -41,6 +42,26 @@ TUTORIAL_PATH = (
     if getattr(sys, "frozen", False)
     else Path(__file__).resolve().parent / "tutorial.txt"
 )
+
+
+def _python_script_command(script: Path) -> list[str]:
+    """Return a real Python command, even when this module is frozen."""
+    if not getattr(sys, "frozen", False):
+        return [sys.executable, str(script)]
+
+    python = shutil.which("python")
+    if python:
+        return [python, str(script)]
+
+    py_launcher = shutil.which("py")
+    if py_launcher:
+        return [py_launcher, "-3.11", str(script)]
+
+    raise FileNotFoundError(
+        "Python was not found. Install Python 3.11 and ensure 'python' or 'py' "
+        "is available from the command line."
+    )
+
 
 BACKGROUND = "#0f172a"
 SURFACE = "#172033"
@@ -445,11 +466,11 @@ class MerlinDashboard:
         try:
             creation_flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
             subprocess.Popen(
-                [sys.executable, str(PROJECT_ROOT / "Tools" / "command_generator.py")],
+                _python_script_command(PROJECT_ROOT / "Tools" / "command_generator.py"),
                 cwd=PROJECT_ROOT,
                 creationflags=creation_flags,
             )
-        except OSError as exc:
+        except (OSError, FileNotFoundError) as exc:
             messagebox.showerror("Unable to start command generator", str(exc))
 
     def _status_card(self, parent, column, title, variable, indicator=True):
@@ -508,12 +529,12 @@ class MerlinDashboard:
         try:
             creation_flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
             self.processes["merlin"] = subprocess.Popen(
-                [sys.executable, str(PROJECT_ROOT / "Pipeline" / "main.py")],
+                _python_script_command(PROJECT_ROOT / "Pipeline" / "main.py"),
                 cwd=PROJECT_ROOT,
                 creationflags=creation_flags,
             )
             self.message.set("Merlin is starting in a separate console.")
-        except OSError as exc:
+        except (OSError, FileNotFoundError) as exc:
             messagebox.showerror("Unable to start Merlin", str(exc))
 
     def _launch_external(self, config_key, display_name):
