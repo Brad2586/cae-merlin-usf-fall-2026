@@ -3,6 +3,7 @@ import sys
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -20,7 +21,7 @@ from command_registry import CommandRegistry
 from readiness import check_runtime_readiness
 import logger as merlin_logger
 from Dashboard.settings_model import SettingsModel
-from Dashboard.main import _python_script_command
+from Dashboard.main import _python_script_command, _runtime_status_is_active
 from Tools.audit_critical_catalog import audit
 from Tools.command_generator import add_command, parse_value
 
@@ -49,6 +50,16 @@ class DashboardLaunchTests(unittest.TestCase):
                 _python_script_command(script),
                 [r"C:\Python311\python.exe", str(script)],
             )
+
+    def test_dashboard_detects_fresh_active_merlin_status(self):
+        now = datetime.now(timezone.utc)
+        status = {
+            "merlin_state": "listening",
+            "updated_at": (now - timedelta(seconds=2)).isoformat(),
+        }
+        self.assertTrue(_runtime_status_is_active(status, now))
+        status["updated_at"] = (now - timedelta(seconds=30)).isoformat()
+        self.assertFalse(_runtime_status_is_active(status, now))
 
 
 class FireMalfunctionArrayTests(unittest.TestCase):
@@ -259,12 +270,19 @@ class SafetyAcceptanceTests(unittest.TestCase):
             }))
             self.assertTrue(accepted)
         parser, client, speaker = parser_for({"A": b"\x00"}, host)
+        status_store = mock.Mock()
+        parser.status_store = status_store
         self.assertFalse(parser.parse_LLM_output(json.dumps({
             "Type": "command", "parameters_keys": ["A"],
             "parameters_values": [True], "confidence": 0.59,
         })))
         self.assertEqual(client.calls, [])
         self.assertIn("repeat", speaker.messages[0][1].casefold())
+        status_store.update.assert_called_once()
+        self.assertEqual(
+            status_store.update.call_args.kwargs["last_outcome"],
+            "low_confidence",
+        )
 
 
 class ConditionAcceptanceTests(unittest.TestCase):

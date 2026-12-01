@@ -443,6 +443,14 @@ class LLMOutputParser:
                 )
                 if confidence < self.confidence_threshold:
                     log("[LOW_CONFIDENCE]", f"Rejected confidence={confidence:.3f}")
+                    if self.status_store is not None:
+                        self.status_store.update(
+                            last_outcome="low_confidence",
+                            message=(
+                                f"Command rejected: confidence {confidence:.3f} is below "
+                                f"the {self.confidence_threshold:.3f} threshold. Please repeat."
+                            ),
+                        )
                     self._say("I did not catch that. Please repeat.", priority="critical")
                     return False
                 keys = data.get("parameters_keys", [])

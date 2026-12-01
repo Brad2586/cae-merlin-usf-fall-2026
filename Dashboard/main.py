@@ -63,6 +63,18 @@ def _python_script_command(script: Path) -> list[str]:
     )
 
 
+def _runtime_status_is_active(status: dict, now: datetime | None = None) -> bool:
+    """Return whether a fresh runtime status belongs to an active Merlin."""
+    try:
+        updated = datetime.fromisoformat(status["updated_at"])
+        current = now or datetime.now(updated.tzinfo)
+        age_seconds = (current - updated).total_seconds()
+    except (KeyError, TypeError, ValueError):
+        return False
+    active_states = {"starting", "listening", "processing", "busy", "connected"}
+    return 0 <= age_seconds <= 10 and status.get("merlin_state") in active_states
+
+
 BACKGROUND = "#0f172a"
 SURFACE = "#172033"
 SURFACE_ALT = "#1e293b"
@@ -525,6 +537,18 @@ class MerlinDashboard:
         existing = self.processes.get("merlin")
         if existing and existing.poll() is None:
             messagebox.showinfo("Merlin", "Merlin is already running.")
+            return
+        try:
+            status = json.loads(STATUS_PATH.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            status = {}
+        if _runtime_status_is_active(status):
+            self.message.set("Merlin is already running.")
+            messagebox.showinfo(
+                "Merlin",
+                "An active Merlin session is already running. "
+                "Use that session instead of starting another one.",
+            )
             return
         try:
             creation_flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
