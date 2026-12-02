@@ -318,8 +318,19 @@ class LLMOutputParser:
         except OSError as exc:
             log("[STATUS]", f"Unable to update runtime status: {exc}")
 
-    def _record_change(self, variable, value, common_name, status="verified"):
-        print(f"[{status.upper()}] {common_name} ({variable}) = {value}")
+    def _record_change(self, variable, value, common_name, status="verified", indices=None):
+        dims = list(indices) if indices else list(self._last_write_context.get("dimensions", []))
+        target = f"{variable}[{','.join(str(i) for i in dims)}]" if dims else variable
+        print(f"[{status.upper()}] {common_name} ({target}) = {value}")
+        if status == "verified":
+            change_summary = f"{common_name} ({target}) = {value}"
+            message = f"Implemented: {change_summary}"
+        elif status == "skipped":
+            change_summary = f"None — {common_name} ({target}) already {value}"
+            message = f"No change: {common_name} is already {value}"
+        else:
+            change_summary = f"None — Failed to set {common_name} ({target}) = {value}"
+            message = f"Failed: unable to set or verify {common_name}"
         if self.status_store is None:
             return
         try:
@@ -329,11 +340,16 @@ class LLMOutputParser:
                 display_name=common_name,
                 status=status,
                 outcome=status,
-                **(self._last_write_context if status == "verified" else {}),
+                **(
+                    self._last_write_context
+                    if status == "verified"
+                    else {"dimensions": dims}
+                ),
             )
             self.status_store.update(
                 last_outcome=status,
-                message=f"{status.replace('_', ' ').title()}: {common_name} = {value}",
+                last_change=change_summary,
+                message=message,
             )
         except OSError as exc:
             log("[STATUS]", f"Unable to record requested change: {exc}")
@@ -343,8 +359,9 @@ class LLMOutputParser:
         print(f"[CONFIRM] {prompt}")
         log("[CONFIRM]", f"Requested confirmation: {description}")
         self._update_status(
-            merlin_state="processing",
+            merlin_state="awaiting_confirmation",
             last_outcome="awaiting_confirmation",
+            last_change=f"Pending confirmation — {description}",
             message=f"Say 'confirm' within {self.confirm_window_seconds:g}s: {description}",
         )
         self._say(prompt, priority="critical", wait=True)
@@ -352,6 +369,7 @@ class LLMOutputParser:
             log("[CANCELLED]", "No audio pipeline available for confirmation")
             self._update_status(
                 last_outcome="cancelled",
+                last_change="None — critical command cancelled (no audio input)",
                 message="Critical command cancelled (no audio input).",
             )
             return False
@@ -366,6 +384,7 @@ class LLMOutputParser:
             log("[CANCELLED]", "Audio error during confirmation")
             self._update_status(
                 last_outcome="cancelled",
+                last_change="None — critical command cancelled (audio error)",
                 message="Critical command cancelled (audio error).",
             )
             return False
@@ -375,12 +394,17 @@ class LLMOutputParser:
             log("[CANCELLED]", f"Confirmation declined or timed out for {description}")
             self._update_status(
                 last_outcome="cancelled",
+                last_change="None — critical command cancelled",
                 message="Critical command cancelled.",
             )
             self._say("Command cancelled.", priority="critical")
         else:
             print("[CONFIRM] Confirmed.")
             log("[CONFIRM]", f"Confirmed: {description}")
+            self._update_status(
+                merlin_state="processing",
+                message=f"Confirmed — applying {description}...",
+            )
         return accepted
 
     def undo_last(self):
@@ -389,7 +413,11 @@ class LLMOutputParser:
         if record is None:
             msg = "There is no eligible change to undo."
             print(f"[UNDO] {msg}")
-            self._update_status(last_outcome="undo_unavailable", message=msg)
+            self._update_status(
+                last_outcome="undo_unavailable",
+                last_change="None — no eligible change to undo",
+                message=msg,
+            )
             self._say(msg, priority="critical")
             return False
         record_meta = self.host_dict[record.variable]
@@ -439,9 +467,12 @@ class LLMOutputParser:
         print(f"[UNDO] Restored {eligible.variable}")
         log("[UNDO]", f"Restored {eligible.variable}")
         if self.status_store is not None:
+            restored_value = self._decode_host_value(
+                eligible.variable, eligible.previous_value
+            )
             self.status_store.record_change(
                 eligible.variable,
-                self._decode_host_value(eligible.variable, eligible.previous_value),
+                restored_value,
                 display_name=eligible.variable,
                 status="undone",
                 outcome="undone",
@@ -450,6 +481,7 @@ class LLMOutputParser:
             )
             self.status_store.update(
                 last_outcome="undone",
+                last_change=f"Undone: {eligible.variable} restored to {restored_value}",
                 message=f"Undone: restored {eligible.variable}.",
             )
         self._say("The last change was undone.", priority="normal")
@@ -510,6 +542,10 @@ class LLMOutputParser:
                     log("[LOW_CONFIDENCE]", f"Rejected confidence={confidence:.3f}")
                     self._update_status(
                         last_outcome="low_confidence",
+                        last_change=(
+                            f"None — confidence {confidence:.3f} below "
+                            f"{self.confidence_threshold:.3f} threshold"
+                        ),
                         message=rejection_msg,
                     )
                     self._say("I did not catch that. Please repeat.", priority="critical")
@@ -522,7 +558,13 @@ class LLMOutputParser:
                     if key in data
                 }
                 if not keys or len(keys) != len(values):
-                    self._say("Command incomplete: a variable or value is missing.", priority="critical")
+                    msg = "Command incomplete: a variable or value is missing."
+                    self._update_status(
+                        last_outcome="rejected",
+                        last_change=f"None — {msg}",
+                        message=msg,
+                    )
+                    self._say(msg, priority="critical")
                     return False
                 meta_list = data.get("parameters_meta", []) or []
 
@@ -567,10 +609,13 @@ class LLMOutputParser:
                             continue
 
                 if not all_pairs:
-                    self._say(
-                        "Command rejected because no supported variable could be resolved.",
-                        priority="critical",
+                    msg = "Command rejected because no supported variable could be resolved."
+                    self._update_status(
+                        last_outcome="rejected",
+                        last_change=f"None — {msg}",
+                        message=msg,
                     )
+                    self._say(msg, priority="critical")
                     return False
 
                 set_count = 0
@@ -600,7 +645,13 @@ class LLMOutputParser:
                 return True
 
             case "error":
-                self._say(data.get("message"), priority="critical")
+                err_msg = data.get("message") or "Command error."
+                self._update_status(
+                    last_outcome="rejected",
+                    last_change=f"None — {err_msg}",
+                    message=err_msg,
+                )
+                self._say(err_msg, priority="critical")
                 return False
 
             case "exit":
@@ -851,7 +902,11 @@ class LLMOutputParser:
                     msg = f"Blocked {common_name}: no readable malfunction state variable is configured."
                     print(f"[TOGGLE_BLOCKED] {msg}")
                     log("[TOGGLE_BLOCKED]", msg)
-                    self._update_status(last_outcome="blocked", message=msg)
+                    self._update_status(
+                        last_outcome="blocked",
+                        last_change=f"None — {msg}",
+                        message=msg,
+                    )
                     self._say(msg, priority="critical")
                     return False
                 state_meta = self.host_dict[state_variable]
@@ -861,14 +916,22 @@ class LLMOutputParser:
                     msg = f"Blocked {common_name}: current malfunction state is unavailable."
                     print(f"[TOGGLE_BLOCKED] {msg}")
                     log("[TOGGLE_BLOCKED]", msg)
-                    self._update_status(last_outcome="blocked", message=msg)
+                    self._update_status(
+                        last_outcome="blocked",
+                        last_change=f"None — {msg}",
+                        message=msg,
+                    )
                     self._say(msg, priority="critical")
                     return False
                 active = bool(self._decode_host_value(state_variable, state_bytes))
                 if active == value_bool:
                     msg = f"No change. {common_name} is already in the requested state."
                     print(f"[SKIPPED] {msg}")
-                    self._update_status(last_outcome="skipped", message=msg)
+                    self._update_status(
+                        last_outcome="skipped",
+                        last_change=f"None — {common_name} already in requested state",
+                        message=msg,
+                    )
                     self._say(msg)
                     return True
 
@@ -895,9 +958,12 @@ class LLMOutputParser:
                     force_write=toggle,
                 )
 
+            display_label = m.get("common_name") or common_name
             if result == "skipped":
                 log("[R2]", f"Skipped {target_var}: already at requested value")
-                self._record_change(target_var, malf_value, common_name, "skipped")
+                self._record_change(
+                    target_var, malf_value, display_label, "skipped", indices=index_list
+                )
                 self._say(
                     f"No change. {common_name} is already set to {value}",
                     priority="normal"
@@ -906,7 +972,9 @@ class LLMOutputParser:
 
             if result == "failed":
                 log("[R2]", f"Unable to verify or set {target_var}")
-                self._record_change(target_var, malf_value, common_name, "failed")
+                self._record_change(
+                    target_var, malf_value, display_label, "failed", indices=index_list
+                )
                 self._say(
                     f"Unable to verify or set {common_name}",
                     priority="critical"
@@ -914,7 +982,7 @@ class LLMOutputParser:
                 return False
 
             log("[SET_VARIABLE]", f"Mapped command: Set {target_var} (type_code={type_code}) to {malf_value}")
-            self._record_change(target_var, malf_value, common_name)
+            self._record_change(target_var, malf_value, display_label, indices=index_list)
             self._say(f"Set {common_name} to mapped value {malf_value}", priority="bulk")
 
             return True
@@ -1077,7 +1145,11 @@ class LLMOutputParser:
                 msg = f"Toggle state is not configured for {common_name}."
                 print(f"[TOGGLE_BLOCKED] {msg}")
                 log("[TOGGLE_BLOCKED]", msg)
-                self._update_status(last_outcome="blocked", message=msg)
+                self._update_status(
+                    last_outcome="blocked",
+                    last_change=f"None — {msg}",
+                    message=msg,
+                )
                 self._say(msg, priority="critical")
                 return False
             current_state = self.read_host_value(state_variable, [])
@@ -1085,14 +1157,22 @@ class LLMOutputParser:
                 msg = f"Unable to verify the current state of {common_name}."
                 print(f"[TOGGLE_BLOCKED] {msg}")
                 log("[TOGGLE_BLOCKED]", msg)
-                self._update_status(last_outcome="blocked", message=msg)
+                self._update_status(
+                    last_outcome="blocked",
+                    last_change=f"None — {msg}",
+                    message=msg,
+                )
                 self._say(msg, priority="critical")
                 return False
             state_active = bool(self._decode_host_value(state_variable, current_state))
             if state_active == value_bool:
                 msg = f"No change. {common_name} is already in the requested state."
                 print(f"[SKIPPED] {msg}")
-                self._update_status(last_outcome="skipped", message=msg)
+                self._update_status(
+                    last_outcome="skipped",
+                    last_change=f"None — {common_name} already in requested state",
+                    message=msg,
+                )
                 self._say(msg)
                 return True
 
@@ -1112,7 +1192,7 @@ class LLMOutputParser:
 
         if result == "skipped":
             log("[R2]", f"Skipped {var_name}: already at requested value")
-            self._record_change(var_name, value, common_name, "skipped")
+            self._record_change(var_name, value, common_name, "skipped", indices=index_list)
             self._say(
                 f"No change. {common_name} is already set to {value}",
                 priority="normal"
@@ -1121,7 +1201,7 @@ class LLMOutputParser:
 
         if result == "failed":
             log("[R2]", f"Unable to verify or set {var_name}")
-            self._record_change(var_name, value, common_name, "failed")
+            self._record_change(var_name, value, common_name, "failed", indices=index_list)
             self._say(
                 f"Unable to verify or set {common_name}",
                 priority="critical"
@@ -1129,7 +1209,7 @@ class LLMOutputParser:
             return False
 
         log("[SET_VARIABLE]", f"Set {var_name} (type_code={type_code}) to {value}")
-        self._record_change(var_name, value, common_name)
+        self._record_change(var_name, value, common_name, indices=index_list)
         self._say(f"Set {common_name} to {value}", priority="bulk")
  
         return True

@@ -40,6 +40,7 @@ class RuntimeStatus:
             "last_command": "",
             "last_command_id": "",
             "last_outcome": "",
+            "last_change": "",
             "message": "",
             "updated_at": _now(),
             "requested_changes": [],
@@ -53,6 +54,8 @@ class RuntimeStatus:
                     "server_state": "disconnected",
                     "last_transcription": "",
                     "last_command": "",
+                    "last_outcome": "",
+                    "last_change": "",
                     "message": "",
                     "requested_changes": [],
                 }

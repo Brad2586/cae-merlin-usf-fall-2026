@@ -63,6 +63,24 @@ def _python_script_command(script: Path) -> list[str]:
     )
 
 
+ACTIVE_MERLIN_STATES = {
+    "starting",
+    "ready",
+    "connected",
+    "listening",
+    "wake_word_detected",
+    "listening_for_command",
+    "recording",
+    "recording_complete",
+    "transcribing",
+    "processing",
+    "busy",
+    "awaiting_confirmation",
+    "listening_for_confirmation",
+    "recording_confirmation",
+}
+
+
 def _runtime_status_is_active(status: dict, now: datetime | None = None) -> bool:
     """Return whether a fresh runtime status belongs to an active Merlin."""
     try:
@@ -71,8 +89,7 @@ def _runtime_status_is_active(status: dict, now: datetime | None = None) -> bool
         age_seconds = (current - updated).total_seconds()
     except (KeyError, TypeError, ValueError):
         return False
-    active_states = {"starting", "listening", "processing", "busy", "connected"}
-    return 0 <= age_seconds <= 10 and status.get("merlin_state") in active_states
+    return 0 <= age_seconds <= 10 and status.get("merlin_state") in ACTIVE_MERLIN_STATES
 
 
 BACKGROUND = "#0f172a"
@@ -85,6 +102,57 @@ ACCENT = "#38bdf8"
 SUCCESS = "#22c55e"
 WARNING = "#f59e0b"
 DANGER = "#ef4444"
+
+PILL_IDLE_BG = "#1e293b"
+PILL_IDLE_FG = "#64748b"
+PILL_DONE_BG = "#14532d"
+PILL_DONE_FG = "#86efac"
+PILL_ACTIVE_BLUE_BG = "#0c4a6e"
+PILL_ACTIVE_BLUE_FG = "#7dd3fc"
+PILL_ACTIVE_GREEN_BG = "#14532d"
+PILL_ACTIVE_GREEN_FG = "#86efac"
+PILL_ACTIVE_WARN_BG = "#78350f"
+PILL_ACTIVE_WARN_FG = "#fde68a"
+
+PIPELINE_STAGES = (
+    "1. Wake Word",
+    "2. Listening",
+    "3. Recording",
+    "4. Recording Complete",
+    "5. Processing",
+)
+
+MERLIN_STAGE_INFO = {
+    "offline": ("Offline", DANGER, -1, -1, "5. Processing", None),
+    "starting": ("Starting...", WARNING, -1, -1, "5. Processing", None),
+    "ready": ("Ready", SUCCESS, 0, -1, "5. Processing", (PILL_ACTIVE_GREEN_BG, PILL_ACTIVE_GREEN_FG)),
+    "connected": ("Ready", SUCCESS, 0, -1, "5. Processing", (PILL_ACTIVE_GREEN_BG, PILL_ACTIVE_GREEN_FG)),
+    "listening": ("Listening", SUCCESS, 0, -1, "5. Processing", (PILL_ACTIVE_GREEN_BG, PILL_ACTIVE_GREEN_FG)),
+    "wake_word_detected": ("Wake Word Detected", ACCENT, 1, 0, "5. Processing", (PILL_ACTIVE_BLUE_BG, PILL_ACTIVE_BLUE_FG)),
+    "listening_for_command": ("Listening For Command", ACCENT, 1, 0, "5. Processing", (PILL_ACTIVE_BLUE_BG, PILL_ACTIVE_BLUE_FG)),
+    "recording": ("Recording...", WARNING, 2, 1, "5. Processing", (PILL_ACTIVE_WARN_BG, PILL_ACTIVE_WARN_FG)),
+    "recording_complete": ("Recording Complete", ACCENT, 3, 2, "5. Processing", (PILL_ACTIVE_BLUE_BG, PILL_ACTIVE_BLUE_FG)),
+    "transcribing": ("Transcribing...", ACCENT, 4, 3, "5. Transcribing", (PILL_ACTIVE_BLUE_BG, PILL_ACTIVE_BLUE_FG)),
+    "processing": ("Processing...", ACCENT, 4, 3, "5. Processing", (PILL_ACTIVE_BLUE_BG, PILL_ACTIVE_BLUE_FG)),
+    "busy": ("Processing...", ACCENT, 4, 3, "5. Processing", (PILL_ACTIVE_BLUE_BG, PILL_ACTIVE_BLUE_FG)),
+    "awaiting_confirmation": ("Awaiting Confirmation", WARNING, 4, 3, "5. Confirming", (PILL_ACTIVE_WARN_BG, PILL_ACTIVE_WARN_FG)),
+    "listening_for_confirmation": ("Listening For Confirm", WARNING, 1, 0, "5. Confirming", (PILL_ACTIVE_WARN_BG, PILL_ACTIVE_WARN_FG)),
+    "recording_confirmation": ("Recording Confirm...", WARNING, 2, 1, "5. Confirming", (PILL_ACTIVE_WARN_BG, PILL_ACTIVE_WARN_FG)),
+}
+
+OUTCOME_COLORS = {
+    "verified": SUCCESS,
+    "undone": WARNING,
+    "awaiting_confirmation": WARNING,
+    "low_confidence": DANGER,
+    "cancelled": DANGER,
+    "blocked": DANGER,
+    "failed": DANGER,
+    "rejected": DANGER,
+    "skipped": MUTED,
+    "no_speech": MUTED,
+    "ignored_noise": MUTED,
+}
 
 
 class MerlinDashboard:
@@ -104,11 +172,13 @@ class MerlinDashboard:
         self.model_state = tk.StringVar(value="—")
         self.last_command = tk.StringVar(value="No command received")
         self.last_transcription = tk.StringVar(value="—")
+        self.last_change = tk.StringVar(value="No change implemented yet")
         self.message = tk.StringVar(value="Start Merlin to begin.")
         self.path_summary = tk.StringVar()
         self.endpoint_state = tk.StringVar(value="127.0.0.1:10013")
         self.outcome_state = tk.StringVar(value="—")
         self.history_filter = tk.StringVar(value="All")
+        self.stage_pills: list[tk.Label] = []
         self.settings_model = SettingsModel(RUNTIME_CONFIG_PATH)
         self.setting_vars: dict[str, tk.Variable] = {}
 
@@ -286,38 +356,106 @@ class MerlinDashboard:
         command_panel = ttk.Frame(outer, style="Surface.TFrame", padding=18)
         command_panel.grid(row=3, column=0, sticky="ew", pady=(0, 16))
         command_panel.columnconfigure(1, weight=1)
+        command_panel.columnconfigure(3, weight=1)
         ttk.Label(
-            command_panel, text="LATEST VOICE INPUT", style="CardTitle.TLabel"
-        ).grid(row=0, column=0, columnspan=2, sticky="w")
-        ttk.Label(
-            command_panel, text="Transcription", style="MutedSurface.TLabel"
-        ).grid(row=1, column=0, sticky="nw", pady=(12, 0))
-        ttk.Label(
+            command_panel, text="VOICE PIPELINE & LATEST RESULT", style="CardTitle.TLabel"
+        ).grid(row=0, column=0, columnspan=4, sticky="w")
+
+        stage_strip = ttk.Frame(command_panel, style="Surface.TFrame")
+        stage_strip.grid(row=1, column=0, columnspan=4, sticky="ew", pady=(10, 12))
+        self.stage_pills = []
+        for idx, label in enumerate(PIPELINE_STAGES):
+            stage_strip.columnconfigure(idx, weight=1, uniform="stages")
+            pill = tk.Label(
+                stage_strip,
+                text=label,
+                bg=PILL_IDLE_BG,
+                fg=PILL_IDLE_FG,
+                padx=10,
+                pady=6,
+                font=("Segoe UI Semibold", 9),
+                anchor="center",
+            )
+            pill.grid(
+                row=0,
+                column=idx,
+                sticky="ew",
+                padx=(0 if idx == 0 else 4, 0 if idx == len(PIPELINE_STAGES) - 1 else 4),
+            )
+            self.stage_pills.append(pill)
+
+        ttk.Label(command_panel, text="Live Status", style="MutedSurface.TLabel").grid(
+            row=2, column=0, sticky="nw", pady=(2, 0)
+        )
+        self.live_status_label = tk.Label(
             command_panel,
-            textvariable=self.last_transcription,
-            style="SurfaceText.TLabel",
+            textvariable=self.message,
+            bg=SURFACE,
+            fg=TEXT,
+            font=("Segoe UI Semibold", 10),
+            anchor="w",
+            justify="left",
             wraplength=760,
-        ).grid(row=1, column=1, sticky="w", padx=(20, 0), pady=(12, 0))
-        ttk.Label(command_panel, text="Processing", style="MutedSurface.TLabel").grid(
-            row=2, column=0, sticky="nw", pady=(8, 0)
+        )
+        self.live_status_label.grid(
+            row=2, column=1, columnspan=3, sticky="w", padx=(16, 0), pady=(2, 0)
+        )
+
+        ttk.Label(
+            command_panel, text="Change Implemented", style="MutedSurface.TLabel"
+        ).grid(row=3, column=0, sticky="nw", pady=(8, 0))
+        self.change_value_label = tk.Label(
+            command_panel,
+            textvariable=self.last_change,
+            bg=SURFACE,
+            fg=TEXT,
+            font=("Segoe UI Semibold", 10),
+            anchor="w",
+            justify="left",
+            wraplength=760,
+        )
+        self.change_value_label.grid(
+            row=3, column=1, columnspan=3, sticky="w", padx=(16, 0), pady=(8, 0)
+        )
+
+        ttk.Label(command_panel, text="Command", style="MutedSurface.TLabel").grid(
+            row=4, column=0, sticky="nw", pady=(8, 0)
         )
         ttk.Label(
             command_panel,
             textvariable=self.last_command,
             style="SurfaceText.TLabel",
-        ).grid(row=2, column=1, sticky="w", padx=(20, 0), pady=(8, 0))
+        ).grid(row=4, column=1, sticky="w", padx=(16, 20), pady=(8, 0))
         ttk.Label(command_panel, text="Outcome", style="MutedSurface.TLabel").grid(
-            row=3, column=0, sticky="nw", pady=(8, 0)
+            row=4, column=2, sticky="nw", pady=(8, 0)
         )
+        self.outcome_value_label = tk.Label(
+            command_panel,
+            textvariable=self.outcome_state,
+            bg=SURFACE,
+            fg=TEXT,
+            font=("Segoe UI Semibold", 10),
+            anchor="w",
+        )
+        self.outcome_value_label.grid(
+            row=4, column=3, sticky="w", padx=(16, 0), pady=(8, 0)
+        )
+
         ttk.Label(
-            command_panel, textvariable=self.outcome_state, style="SurfaceText.TLabel"
-        ).grid(row=3, column=1, sticky="w", padx=(20, 0), pady=(8, 0))
+            command_panel, text="Transcription", style="MutedSurface.TLabel"
+        ).grid(row=5, column=0, sticky="nw", pady=(8, 0))
+        ttk.Label(
+            command_panel,
+            textvariable=self.last_transcription,
+            style="SurfaceText.TLabel",
+            wraplength=420,
+        ).grid(row=5, column=1, sticky="w", padx=(16, 20), pady=(8, 0))
         ttk.Label(command_panel, text="Endpoint", style="MutedSurface.TLabel").grid(
-            row=4, column=0, sticky="nw", pady=(8, 0)
+            row=5, column=2, sticky="nw", pady=(8, 0)
         )
         ttk.Label(
             command_panel, textvariable=self.endpoint_state, style="SurfaceText.TLabel"
-        ).grid(row=4, column=1, sticky="w", padx=(20, 0), pady=(8, 0))
+        ).grid(row=5, column=3, sticky="w", padx=(16, 0), pady=(8, 0))
 
         changes_panel = ttk.Frame(outer, style="Surface.TFrame", padding=18)
         changes_panel.grid(row=4, column=0, sticky="nsew")
@@ -640,25 +778,80 @@ class MerlinDashboard:
                     "requested_changes": [],
                 }
             )
-        self.root.after(750, self._poll_status)
+        self.root.after(200, self._poll_status)
+
+    def _update_stage_pills(self, merlin_state: str) -> tuple[str, str]:
+        info = MERLIN_STAGE_INFO.get(
+            merlin_state,
+            (
+                merlin_state.replace("_", " ").title(),
+                ACCENT if merlin_state in ACTIVE_MERLIN_STATES else DANGER,
+                -1,
+                -1,
+                "5. Processing",
+                None,
+            ),
+        )
+        label, dot_color, active_idx, done_through, fifth_label, active_palette = info
+        for idx, pill in enumerate(self.stage_pills):
+            base_text = fifth_label if idx == 4 else PIPELINE_STAGES[idx]
+            if idx == active_idx and active_palette is not None:
+                bg, fg = active_palette
+                pill.configure(text=f"● {base_text}", bg=bg, fg=fg)
+            elif idx <= done_through:
+                pill.configure(text=f"✓ {base_text}", bg=PILL_DONE_BG, fg=PILL_DONE_FG)
+            else:
+                pill.configure(text=base_text, bg=PILL_IDLE_BG, fg=PILL_IDLE_FG)
+        return label, dot_color
+
+    def _format_last_change(self, status: dict) -> str:
+        explicit = str(status.get("last_change") or "").strip()
+        if explicit:
+            return explicit
+        changes = status.get("requested_changes") or []
+        outcome = str(status.get("last_outcome") or "").casefold()
+        if changes and outcome in {"verified", "undone", "skipped", "failed"}:
+            latest = changes[0]
+            dims = latest.get("dimensions") or []
+            var = latest.get("variable", "")
+            target = f"{var}[{','.join(str(i) for i in dims)}]" if dims else var
+            name = latest.get("display_name") or var
+            value = latest.get("value", "")
+            if outcome == "verified":
+                return f"{name} ({target}) = {value}"
+            if outcome == "undone":
+                return f"Undone: {name} restored to {value}"
+            if outcome == "skipped":
+                return f"None — {name} ({target}) already {value}"
+            if outcome == "failed":
+                return f"None — Failed to set {name} ({target}) = {value}"
+        if outcome:
+            return "None"
+        return "No change implemented yet"
 
     def _render_status(self, status):
         merlin = str(status.get("merlin_state", "offline"))
         server = str(status.get("server_state", "disconnected"))
-        self.merlin_state.set(merlin.replace("_", " ").title())
+        merlin_label, merlin_color = self._update_stage_pills(merlin)
+        self.merlin_state.set(merlin_label)
         self.server_state.set(server.replace("_", " ").title())
         self.model_state.set(str(status.get("active_model", "—")).title())
         self.last_transcription.set(status.get("last_transcription") or "—")
         self.last_command.set(status.get("last_command") or "No command received")
+        raw_outcome = str(status.get("last_outcome") or "")
         self.outcome_state.set(
-            str(status.get("last_outcome") or "—").replace("_", " ").title()
+            raw_outcome.replace("_", " ").title() if raw_outcome else "—"
         )
+        self.last_change.set(self._format_last_change(status))
         self.endpoint_state.set(str(status.get("server_endpoint") or "—"))
         self.message.set(status.get("message") or "")
 
-        self.merlin_indicator.configure(
-            fg=SUCCESS if merlin in {"ready", "listening", "processing"} else DANGER
-        )
+        outcome_color = OUTCOME_COLORS.get(raw_outcome.casefold(), TEXT)
+        self.outcome_value_label.configure(fg=outcome_color)
+        self.change_value_label.configure(fg=outcome_color)
+        self.live_status_label.configure(fg=merlin_color if merlin != "listening" else TEXT)
+
+        self.merlin_indicator.configure(fg=merlin_color)
         server_colors = {
             "connected": SUCCESS,
             "reconnecting": WARNING,

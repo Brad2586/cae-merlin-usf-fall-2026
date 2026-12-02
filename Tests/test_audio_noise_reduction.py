@@ -125,6 +125,58 @@ class AudioNoiseReductionTests(unittest.TestCase):
         self.assertEqual(pipeline.speech_start_timeout, 5.0)
         self.assertEqual(pipeline.minimum_command_duration, 0.25)
 
+    def test_record_until_silence_emits_listening_recording_and_complete_stages(self):
+        class SequenceStream:
+            def __init__(self, frames):
+                self.frames = list(frames)
+
+            def read(self, _count, exception_on_overflow=False):
+                return self.frames.pop(0)
+
+        speech = self.frame_with_level(500)
+        silence = self.frame_with_level(0)
+
+        pipeline = self.make_pipeline()
+        pipeline.speech_start_timeout = 1.0
+        pipeline.end_silence_duration = 0.09
+        pipeline.pre_speech_buffer = 0.06
+        pipeline.speech_confirmation_frames = 2
+        pipeline.minimum_command_duration = 0.06
+        pipeline._reply_mode = False
+        events = []
+        pipeline.status_callback = lambda **kw: events.append(kw)
+        pipeline.stream = SequenceStream([silence, speech, speech, speech, silence, silence, silence])
+
+        audio = pipeline.record_until_silence()
+
+        self.assertGreater(audio.size, 0)
+        self.assertEqual(
+            [event["merlin_state"] for event in events],
+            ["listening_for_command", "recording", "recording_complete"],
+        )
+
+        # Confirmation reply mode emits confirmation-specific stages.
+        events.clear()
+        pipeline._reply_mode = True
+        pipeline.stream = SequenceStream([speech, speech, speech, silence, silence, silence])
+        audio = pipeline.record_until_silence()
+        self.assertGreater(audio.size, 0)
+        self.assertEqual(
+            [event["merlin_state"] for event in events],
+            ["listening_for_confirmation", "recording_confirmation", "recording_complete"],
+        )
+
+        # Timeout reports no_speech cleanly.
+        events.clear()
+        pipeline._reply_mode = False
+        pipeline.speech_start_timeout = 0.06
+        pipeline.stream = SequenceStream([silence, silence, silence])
+        audio = pipeline.record_until_silence()
+        self.assertEqual(audio.size, 0)
+        self.assertEqual(events[-1]["merlin_state"], "listening")
+        self.assertEqual(events[-1]["last_outcome"], "no_speech")
+        self.assertIn("None", events[-1]["last_change"])
+
 
 if __name__ == "__main__":
     unittest.main()

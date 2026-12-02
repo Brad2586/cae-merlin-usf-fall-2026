@@ -58,8 +58,93 @@ class DashboardLaunchTests(unittest.TestCase):
             "updated_at": (now - timedelta(seconds=2)).isoformat(),
         }
         self.assertTrue(_runtime_status_is_active(status, now))
+        for state in (
+            "wake_word_detected",
+            "listening_for_command",
+            "recording",
+            "recording_complete",
+            "transcribing",
+            "awaiting_confirmation",
+            "listening_for_confirmation",
+            "recording_confirmation",
+        ):
+            status["merlin_state"] = state
+            self.assertTrue(_runtime_status_is_active(status, now), state)
         status["updated_at"] = (now - timedelta(seconds=30)).isoformat()
         self.assertFalse(_runtime_status_is_active(status, now))
+
+    def test_dashboard_renders_recording_stages_and_implemented_change(self):
+        import tkinter as tk
+        from Dashboard.main import MerlinDashboard, SUCCESS, DANGER
+
+        try:
+            root = tk.Tk()
+        except tk.TclError:
+            self.skipTest("Tk display unavailable")
+        root.withdraw()
+        try:
+            with mock.patch.object(MerlinDashboard, "_poll_status", lambda self: None):
+                app = MerlinDashboard(root)
+            app._render_status({
+                "merlin_state": "recording",
+                "server_state": "connected",
+                "active_model": "lenient",
+                "message": "Recording command...",
+                "requested_changes": [],
+            })
+            self.assertEqual(app.merlin_state.get(), "Recording...")
+            self.assertIn("●", app.stage_pills[2].cget("text"))
+            self.assertIn("✓", app.stage_pills[1].cget("text"))
+
+            app._render_status({
+                "merlin_state": "recording_complete",
+                "server_state": "connected",
+                "active_model": "lenient",
+                "message": "Command recording complete.",
+                "requested_changes": [],
+            })
+            self.assertEqual(app.merlin_state.get(), "Recording Complete")
+            self.assertIn("●", app.stage_pills[3].cget("text"))
+            self.assertIn("✓", app.stage_pills[2].cget("text"))
+
+            app._render_status({
+                "merlin_state": "listening",
+                "server_state": "connected",
+                "active_model": "lenient",
+                "last_command": "Activate Engine 1 Fire Malfunction",
+                "last_outcome": "verified",
+                "last_change": "Engine 1 Flameout (MALF.FLAME_OUT[0]) = 1",
+                "message": "Implemented: Engine 1 Flameout (MALF.FLAME_OUT[0]) = 1",
+                "requested_changes": [{
+                    "id": "c1",
+                    "time": "2026-12-01T21:45:00-05:00",
+                    "display_name": "Engine 1 Flameout",
+                    "command_source": "Activate Engine 1 Fire Malfunction",
+                    "variable": "MALF.FLAME_OUT",
+                    "value": 1,
+                    "dimensions": [0],
+                    "outcome": "verified",
+                }],
+            })
+            self.assertEqual(
+                app.last_change.get(),
+                "Engine 1 Flameout (MALF.FLAME_OUT[0]) = 1",
+            )
+            self.assertEqual(app.change_value_label.cget("fg"), SUCCESS)
+
+            app._render_status({
+                "merlin_state": "listening",
+                "server_state": "connected",
+                "active_model": "lenient",
+                "last_outcome": "cancelled",
+                "last_change": "None — critical command cancelled",
+                "message": "Critical command cancelled.",
+                "requested_changes": [],
+            })
+            self.assertEqual(app.last_change.get(), "None — critical command cancelled")
+            self.assertEqual(app.change_value_label.cget("fg"), DANGER)
+        finally:
+            root.destroy()
 
 
 class FireMalfunctionArrayTests(unittest.TestCase):

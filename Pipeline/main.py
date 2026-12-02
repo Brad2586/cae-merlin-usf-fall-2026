@@ -53,7 +53,6 @@ def run_voice_pipeline():
         if owner is None:
             tts.say("Merlin is busy. Please try again.", priority="critical")
             return
-        runtime_status.update(merlin_state="busy")
         try:
             _run_one_voice_command()
         finally:
@@ -67,24 +66,37 @@ def _run_one_voice_command():
             "Starting Merlin",
             "Merlin is ready",
             "Processing voice command",
+            "Recording complete — processing command...",
+            "Recording complete — transcribing speech...",
+            "Command recording complete.",
+            "Wake word detected — speak your command...",
         }:
             runtime_status.update(merlin_state="listening", message="Waiting for wake word")
         else:
             runtime_status.update(merlin_state="listening")
         text = audio_pipeline.listen_and_transcribe()
         confidence = getattr(audio_pipeline, "last_confidence", 1.0)
-        runtime_status.update(
-            merlin_state="processing",
-            last_transcription=text,
-            message="Processing voice command" if text else "No command detected",
-        )
         print("\nTranscription:")
         print(text)
         if text:
             print(f"Confidence: {confidence:.3f}")
 
         if not text:
+            snap = runtime_status.snapshot()
+            if snap.get("last_outcome") not in {"no_speech", "ignored_noise"}:
+                runtime_status.update(
+                    merlin_state="listening",
+                    last_outcome="no_speech",
+                    last_change="None — no command detected",
+                    message="No command detected. Waiting for wake word.",
+                )
             return
+
+        runtime_status.update(
+            merlin_state="processing",
+            last_transcription=text,
+            message="Recording complete — processing command...",
+        )
         if text.strip().casefold() in {"cancel", "undo"}:
             parser.undo_last()
             return
@@ -335,6 +347,7 @@ if __name__ == "__main__":
         whisper_name="small.en",
         compute_type="float16" if device == "cuda" else "int8",
         normalizer=normalizer,
+        status_callback=runtime_status.update,
         **get_audio_settings(),
     )
 

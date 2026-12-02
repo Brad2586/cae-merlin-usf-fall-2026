@@ -33,6 +33,7 @@ class AudioPipeline:
         minimum_command_duration=0.25,
         noise_gate_multiplier=1.8,
         highpass_cutoff_hz=100,
+        status_callback=None,
     ):
         self.wakeword_model = wakeword_model
         self.thresholds = thresholds
@@ -51,6 +52,8 @@ class AudioPipeline:
         self.ambient_rms = 0.0
         self._ambient_samples = 0
         self.last_confidence = 1.0
+        self.status_callback = status_callback
+        self._reply_mode = False
 
         # faster whisper initialization
         try:
@@ -146,6 +149,19 @@ class AudioPipeline:
 
         return filtered
 
+    def _emit_status(self, state, message=None, **extra):
+        callback = getattr(self, "status_callback", None)
+        if callback is None:
+            return
+        payload = {"merlin_state": state}
+        if message is not None:
+            payload["message"] = message
+        payload.update(extra)
+        try:
+            callback(**payload)
+        except Exception:
+            pass
+
     # old implementation copied buffer numpy array on every iteration of listening.
     # numpy arrays expand length by addding length of old data + new
     # this means, on every iteration, copying is done
@@ -186,6 +202,10 @@ class AudioPipeline:
                     self.wakeword_model.reset()
                     log("[AUDIO]", "Wake word detected")
                     print("Wake word detected. Ready for command...")
+                    self._emit_status(
+                        "wake_word_detected",
+                        "Wake word detected — speak your command...",
+                    )
                     # Frames are read in 30 ms blocks but wake-word inference uses
                     # 80 ms chunks. Preserve any unread remainder so the beginning
                     # of a command spoken immediately after "Merlin" is not lost.
@@ -197,6 +217,7 @@ class AudioPipeline:
         Silence before the first spoken command does not end recording. This
         gives the user time to pause after saying the wake word.
         """
+        reply_mode = bool(getattr(self, "_reply_mode", False))
         frames = []
         pre_roll = deque(
             maxlen=max(1, math.ceil(self.pre_speech_buffer * 1000 / FRAME_DURATION_MS))
@@ -215,6 +236,16 @@ class AudioPipeline:
 
         log("[AUDIO]", "Waiting for command speech")
         print(f"Listening for command (up to {self.speech_start_timeout:g} seconds)...")
+        if reply_mode:
+            self._emit_status(
+                "listening_for_confirmation",
+                f"Listening for confirmation (up to {self.speech_start_timeout:g}s)...",
+            )
+        else:
+            self._emit_status(
+                "listening_for_command",
+                f"Listening for command (up to {self.speech_start_timeout:g}s)...",
+            )
         while True:
             frame = self.stream.read(FRAME_SIZE, exception_on_overflow=False)
             is_speech = self._is_command_speech(frame)
@@ -232,12 +263,31 @@ class AudioPipeline:
                         frames.extend(pre_roll)
                         log("[AUDIO]", "Command speech detected")
                         print("Command detected...")
+                        if reply_mode:
+                            self._emit_status(
+                                "recording_confirmation",
+                                "Recording confirmation reply...",
+                            )
+                        else:
+                            self._emit_status(
+                                "recording",
+                                "Recording command...",
+                            )
                 else:
                     candidate_speech_frames = 0
                     self._update_ambient_noise(frame)
                 if not speech_started and waiting_frames >= max_waiting_frames:
                     log("[AUDIO]", "No command detected before timeout")
                     print("No command heard. Returning to wake-word listening.")
+                    if reply_mode:
+                        self._emit_status("processing", "No confirmation heard.")
+                    else:
+                        self._emit_status(
+                            "listening",
+                            "No command heard. Waiting for wake word.",
+                            last_outcome="no_speech",
+                            last_change="None — no command heard",
+                        )
                     return np.array([], dtype=np.float32)
                 continue
 
@@ -256,8 +306,24 @@ class AudioPipeline:
         if recorded_speech_frames < minimum_speech_frames:
             log("[AUDIO]", "Rejected command shorter than minimum duration")
             print("Ignored a short noise event. Returning to wake-word listening.")
+            if reply_mode:
+                self._emit_status(
+                    "processing",
+                    "Ignored short noise during confirmation.",
+                )
+            else:
+                self._emit_status(
+                    "listening",
+                    "Ignored short noise. Waiting for wake word.",
+                    last_outcome="ignored_noise",
+                    last_change="None — ignored short noise",
+                )
             return np.array([], dtype=np.float32)
 
+        if reply_mode:
+            self._emit_status("recording_complete", "Confirmation recording complete.")
+        else:
+            self._emit_status("recording_complete", "Command recording complete.")
         audio_int16 = np.frombuffer(b"".join(frames), dtype=np.int16)
         return audio_int16.astype(np.float32) / 32768.0
         
@@ -267,6 +333,7 @@ class AudioPipeline:
         if audio.size == 0:
             self.last_confidence = 0.0
             return ""
+        self._emit_status("transcribing", "Recording complete — transcribing speech...")
         audio = self._reduce_noise(audio)
         audio = audio - np.mean(audio)
             
@@ -333,8 +400,10 @@ class AudioPipeline:
         """Capture a short confirmation response without another wake word."""
         original_timeout = self.speech_start_timeout
         original_min_duration = self.minimum_command_duration
+        original_reply_mode = getattr(self, "_reply_mode", False)
         self.speech_start_timeout = min(max(float(timeout), 0.5), 30.0)
         self.minimum_command_duration = min(self.minimum_command_duration, 0.12)
+        self._reply_mode = True
         try:
             self._drain_input_stream()
             audio = self.record_until_silence()
@@ -342,6 +411,7 @@ class AudioPipeline:
         finally:
             self.speech_start_timeout = original_timeout
             self.minimum_command_duration = original_min_duration
+            self._reply_mode = original_reply_mode
 
     def close(self):
         self.stream.stop_stream()
