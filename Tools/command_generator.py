@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 import tempfile
@@ -16,7 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 DEFAULT_VARIABLES_PATH = PROJECT_ROOT / "config" / "variables.xml"
-DEFAULT_COMMANDS_PATH = PROJECT_ROOT / "config" / "voice_commands.json"
+DEFAULT_MAPPING_PATH = PROJECT_ROOT / "config" / "mapping.xml"
 
 SUPPORTED_TYPES = {
     "char",
@@ -50,7 +49,7 @@ def _atomic_write(path: Path, content: str) -> None:
 
 
 def _load_variables(path: Path) -> tuple[ET.ElementTree, dict[str, ET.Element]]:
-    tree = ET.parse(path)
+    tree = _load_xml(path, "variables")
     variables = {
         element.get("name"): element
         for element in tree.getroot().iter("variable")
@@ -59,14 +58,17 @@ def _load_variables(path: Path) -> tuple[ET.ElementTree, dict[str, ET.Element]]:
     return tree, variables
 
 
-def _load_commands(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {"commands": []}
-    with path.open("r", encoding="utf-8") as file:
-        data = json.load(file)
-    if not isinstance(data, dict) or not isinstance(data.get("commands"), list):
-        raise ValueError(f"Invalid command registry: {path}")
-    return data
+def _load_xml(path: Path, root_tag: str) -> ET.ElementTree:
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+    tree = ET.parse(path, parser=parser)
+    if tree.getroot().tag != root_tag:
+        raise ValueError(f"Expected <{root_tag}> in {path}")
+    return tree
+
+
+def _xml_content(tree: ET.ElementTree, indent: str) -> str:
+    ET.indent(tree, space=indent)
+    return ET.tostring(tree.getroot(), encoding="utf-8", xml_declaration=True).decode() + "\n"
 
 
 def _parse_int_list(raw: str | None, field_name: str) -> list[int] | None:
@@ -129,7 +131,8 @@ def add_command(
     dimensions: list[int] | None = None,
     indices: list[int] | None = None,
     variables_path: Path = DEFAULT_VARIABLES_PATH,
-    commands_path: Path = DEFAULT_COMMANDS_PATH,
+    mapping_path: Path = DEFAULT_MAPPING_PATH,
+    commands_path: Path | None = None,
 ) -> dict[str, Any]:
     name = name.strip()
     variable = variable.strip()
@@ -162,26 +165,26 @@ def add_command(
                 f"indices must contain {len(declared_dims)} value(s) for {variable}"
             )
         for index, size in zip(indices, declared_dims):
-            if index >= size:
+            if not 0 <= index < size:
                 raise ValueError(f"Index {index} is outside a dimension of size {size}")
     elif declared_dims:
         raise ValueError(f"{variable} is an array; indices are required")
 
     value = parse_value(raw_value, resolved_type)
-    registry = _load_commands(commands_path)
+    mapping_tree = (
+        _load_xml(mapping_path, "mappings")
+        if mapping_path.exists()
+        else ET.ElementTree(ET.Element("mappings"))
+    )
+    from Pipeline.command_registry import CommandRegistry, normalize_phrase
 
-    from Pipeline.command_registry import normalize_phrase
-
-    existing_phrases = {
-        normalize_phrase(phrase)
-        for command in registry["commands"]
-        for phrase in command.get("phrases", [])
-    }
-    duplicates = [
-        phrase for phrase in phrases if normalize_phrase(phrase) in existing_phrases
-    ]
-    if duplicates:
-        raise ValueError(f"Phrase already belongs to another command: {duplicates[0]!r}")
+    legacy_path = commands_path or mapping_path.with_name("voice_commands.json")
+    registry = CommandRegistry(legacy_path, mapping_path)
+    for phrase in phrases:
+        if not normalize_phrase(phrase):
+            raise ValueError(f"Spoken phrase contains no recognizable words: {phrase!r}")
+        if registry.match(phrase):
+            raise ValueError(f"Phrase already belongs to another command: {phrase!r}")
 
     command: dict[str, Any] = {
         "name": name,
@@ -202,18 +205,26 @@ def add_command(
             attributes["dims"] = " ".join(str(size) for size in declared_dims)
         ET.SubElement(tree.getroot(), "variable", attributes)
 
-    registry["commands"].append(command)
+    element = ET.SubElement(mapping_tree.getroot(), "command")
+    ET.SubElement(element, "name").text = name
+    ET.SubElement(element, "variable").text = variable
+    value_element = ET.SubElement(element, "value", type=resolved_type)
+    value_element.text = str(value).lower() if isinstance(value, bool) else str(value)
+    for phrase in phrases:
+        ET.SubElement(element, "phrase").text = phrase
+    if indices:
+        ET.SubElement(element, "indices").text = " ".join(map(str, indices))
 
-    # Validate both changes before writing either file.
-    json_content = json.dumps(registry, indent=2, ensure_ascii=False) + "\n"
+    mapping_content = _xml_content(mapping_tree, "    ")
     if new_variable:
-        ET.indent(tree, space="  ")
-        xml_content = ET.tostring(
-            tree.getroot(), encoding="unicode", xml_declaration=False
-        )
-        xml_content = '<?xml version="1.0" encoding="UTF-8"?>\n' + xml_content + "\n"
-        _atomic_write(variables_path, xml_content)
-    _atomic_write(commands_path, json_content)
+        previous_variables = variables_path.read_bytes()
+        _atomic_write(variables_path, _xml_content(tree, "  "))
+    try:
+        _atomic_write(mapping_path, mapping_content)
+    except OSError:
+        if new_variable:
+            _atomic_write(variables_path, previous_variables.decode("utf-8"))
+        raise
     return command
 
 
@@ -278,6 +289,7 @@ def interactive_add(args: argparse.Namespace) -> dict[str, Any]:
         dimensions=dimensions,
         indices=indices,
         variables_path=args.variables_path,
+        mapping_path=args.mapping_path,
         commands_path=args.commands_path,
     )
 
@@ -300,7 +312,10 @@ def build_parser() -> argparse.ArgumentParser:
         "--variables-path", type=Path, default=DEFAULT_VARIABLES_PATH, help=argparse.SUPPRESS
     )
     parser.add_argument(
-        "--commands-path", type=Path, default=DEFAULT_COMMANDS_PATH, help=argparse.SUPPRESS
+        "--mapping-path", type=Path, default=DEFAULT_MAPPING_PATH, help="Command mapping XML file"
+    )
+    parser.add_argument(
+        "--commands-path", type=Path, help="Legacy JSON used only to check phrase conflicts"
     )
     return parser
 
@@ -309,7 +324,7 @@ def main() -> int:
     args = build_parser().parse_args()
     try:
         command = interactive_add(args)
-    except (ValueError, OSError, ET.ParseError, json.JSONDecodeError) as exc:
+    except (ValueError, OSError, ET.ParseError) as exc:
         print(f"\nCommand was not added: {exc}")
         return 1
 

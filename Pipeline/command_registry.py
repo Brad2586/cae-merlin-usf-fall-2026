@@ -112,15 +112,10 @@ class CommandRegistry:
         self.reload()
 
     def reload(self) -> None:
-        if not self.path.exists():
-            self.commands = []
-            self._phrase_index = {}
-            return
-
-        with self.path.open("r", encoding="utf-8") as file:
-            data = json.load(file)
-
-        commands = data.get("commands", [])
+        commands = []
+        if self.path.exists():
+            with self.path.open("r", encoding="utf-8") as file:
+                commands = json.load(file).get("commands", [])
         if not isinstance(commands, list):
             raise ValueError(f"'commands' must be a list in {self.path}")
 
@@ -154,6 +149,27 @@ class CommandRegistry:
                 action = (element.findtext("action") or "").strip().lower()
                 if not name or not variable or not raw_value:
                     continue
+                # Generated commands carry their exact phrases and typed fixed value.
+                phrases = [p.text for p in element.findall("phrase") if p.text]
+                if phrases:
+                    value_type = element.find("value").get("type")
+                    if value_type == "boolean":
+                        value = {"true": True, "false": False}[raw_value.lower()]
+                    elif value_type in {"float", "double"}:
+                        value = float(raw_value)
+                    elif value_type == "char":
+                        value = raw_value
+                    else:
+                        value = int(raw_value)
+                    command = dict(name=name, variable=variable, value=value, phrases=phrases)
+                    indices = element.findtext("indices")
+                    if indices:
+                        command["indices"] = [int(i) for i in indices.split()]
+                    commands.append(command)
+                    for phrase in phrases:
+                        phrase_index.setdefault(normalize_phrase(phrase), command)
+                    continue
+
                 try:
                     value: Any = int(raw_value)
                 except ValueError:

@@ -2778,3 +2778,5 @@
 {"input": "total freeze and deactivate engine fire malfunction","output":{"Type":"error","message":"multiple missing values, please try again"}}
 {"input": "deactivate engine fire malfunction 3 and turn total freeze off and activate engine 4 fire malfunction and activate engine fire malfunction 1 and activate engine fire malfunction 2","output":{"Type":"command","parameters_keys":["ENGINE_3_MALF","IOS_TOTAL_FREEZE","ENGINE_1_MALF","ENGINE_2_MALF","ENGINE_4_MALF"],"parameters_values":["false","false","true","true","true"]}}
 {"input": "put me on approach to KGXF range 3250.19 nautical miles bearing 283.34 degrees","output":{"Type":"command","parameters_keys":["AIRPORT","RANGE","BEARING","APPROACH"],"parameters_values":["KGXF","3250.19","283.34","true"]}}
+{"input": "stop the program", "output": {"Type": "exit"}}
+{"input": "please stop the program", "output": {"Type": "exit"}}
