@@ -267,34 +267,17 @@ if __name__ == "__main__":
     
     variables_to_track = load_variables(paths["XML_PATH"])
 
-    # DEBUG: print variables in dictionary in requested format
-    print("Variables in dictionary:")
-    for v in variables_to_track:
-        print(
-            f"name={v['name']}, "
-            f"type_code={v['type_code']}, "
-            f"common_name={v['common_name']}, "
-            f"num_dims={v['num_dims']}, "
-            f"dimension={v['dimensions']}, "
-            f"default={v['default']}, "
-            f"alias={v['alias']}"
-        )
+    # Variable metadata is loaded without printing every entry.
+    log("[STARTUP]", f"Loaded {len(variables_to_track)} variables")
 
     # Build host dictionary using spec-compliant Add Update Page / Request Update flow.
     host_dict = communication_client.create_update_page(variables_to_track)
 
-    # DEBUG: print host_dict similar to your example
-    print("=== HOST DICT ===")
+    # Log the number of host variables without printing their contents.
     if isinstance(host_dict, dict):
-        for key, meta in host_dict.items():
-            # meta expected structure: {"index": int, "type": int, "value": bytes or similar}
-            idx = meta.get("index")
-            type_code = meta.get("type")
-            value = meta.get("value")
-            print(f"{key} -> index={idx}, type={type_code}, value={value}")
+        log("[STARTUP]", f"Host dictionary contains {len(host_dict)} variables")
     else:
-        print("HOST DICT is not a dict:", host_dict)
-    print("=== END HOST DICT ===")
+        raise TypeError("Host dictionary initialization returned an invalid result")
 
     # Build keep-alive variable list from host_dict
     keep_alive_vars = []
@@ -314,14 +297,9 @@ if __name__ == "__main__":
     mappings = load_mappings(paths["MAPPING_PATH"])
     alias_to_name = load_alias_mappings(paths["MAPPING_PATH"])
 
-    # DEBUG: print all mappings and aliases
-    print("=== MAPPINGS ===")
-    for m in mappings:
-        print(m)
-    print("=== ALIAS_TO_NAME ===")
-    for alias, full_name in alias_to_name.items():
-        print(f"{alias} -> {full_name}")
-    print("=== END ALIAS_TO_NAME ===")
+    # Log mapping counts without printing every mapping.
+    log("[STARTUP]", f"Loaded {len(mappings)} command mappings")
+    log("[STARTUP]", f"Loaded {len(alias_to_name)} aliases")
 
     # Makes CommunicationClient also use this mapping
     if hasattr(communication_client, "alias_to_name"):

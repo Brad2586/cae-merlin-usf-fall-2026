@@ -106,49 +106,76 @@ class AudioPipeline:
                     print("Wake word detected")
                     return
 
+    
     def record_until_silence(self):
         frames = []
         silent_frames = 0
         required_silent_frames = 10
+
         log("[AUDIO]", "Recording Started")
-        print("Recording...") #remove later
+
         while True:
-            frame = self.stream.read(FRAME_SIZE, exception_on_overflow=False)
+            frame = self.stream.read(
+                FRAME_SIZE,
+                exception_on_overflow=False
+            )
+
             frames.append(frame)
 
             if self.vad.is_speech(frame, SAMPLE_RATE):
                 silent_frames = 0
-            
             else:
                 silent_frames += 1
 
             if silent_frames >= required_silent_frames:
                 log("[AUDIO]", "Silence detected")
-                print("Silence detected") #remove later
                 break
 
-        audio_int16 = np.frombuffer(b"".join(frames), dtype=np.int16)
-        return audio_int16.astype(np.float32) / 32768.0
+        # Combine the recorded frames only once.
+        audio_bytes = b"".join(frames)
+
+        # Convert directly to normalized float32 audio.
+        audio_int16 = np.frombuffer(audio_bytes, dtype=np.int16)
+
+        audio_float32 = audio_int16.astype(np.float32)
+        audio_float32 *= (1.0 / 32768.0)
+
+        return audio_float32
+
         
+    
     def transcribe(self, audio):
-        # audio taken in as flat32 numpy array at 16kHz 
-        # newer faster whisper transcription used here
-        audio = audio - np.mean(audio)
-            
-            # Normalize amplitude to a safe peak level
+        # Ensure the input is a one-dimensional float32 array.
+        audio = np.asarray(audio, dtype=np.float32).reshape(-1)
+
+        if audio.size == 0:
+            return ""
+
+        # Remove DC offset.
+        audio -= np.mean(audio)
+
+        # Normalize amplitude without unnecessary array allocations.
         peak = np.max(np.abs(audio))
+
         if peak > 0:
-            audio = audio * (0.95 / peak)
+            audio *= (0.95 / peak)
+
         segments, _info = self.fw.transcribe(
             audio,
             language="en",
-            beam_size=1,      # can be changed for accuracy at the cost of small speed change. recommended for our implementation if beam_size=1 is too inaccurate is 2.
-            vad_filter=True ) # doesnt hurt (might help a little)
-        text = "".join(seg.text for seg in segments)
-        log("[TRANSCRIPTION_BEFORE]", text)
-        text = self.normalizer.normalize(text)
+            beam_size=1,
+            vad_filter=True
+        )
 
-        return text # final result is still str just like old implementation
+        # Faster string assembly than repeatedly concatenating text.
+        text = "".join(segment.text for segment in segments)
+
+        log("[TRANSCRIPTION_BEFORE]", text)
+
+        if self.normalizer is not None:
+            text = self.normalizer.normalize(text)
+
+        return text
 
 
     def listen_and_transcribe(self):

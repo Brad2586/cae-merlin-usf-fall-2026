@@ -115,56 +115,55 @@ class PiperTTS:
     # ---------------------------------------------------
     # Fast in-memory speech
     # ---------------------------------------------------
+    
     def _speak(self, text: str):
         audio_gen = self.voice.synthesize(text)
 
-        raw_bytes = b""
+        # Collect generated audio efficiently.
+        raw_bytes = bytearray()
         sample_rate = None
-        sample_width = None
         num_channels = None
 
         for chunk in audio_gen:
-            raw_bytes += chunk.audio_int16_bytes
+            raw_bytes.extend(chunk.audio_int16_bytes)
             sample_rate = chunk.sample_rate
-            sample_width = chunk.sample_width
             num_channels = chunk.sample_channels
 
         if not raw_bytes:
             return
 
-        # Convert raw PCM bytes to numpy array
         audio_array = np.frombuffer(raw_bytes, dtype=np.int16)
 
-        # For multi-channel audio, reshape
         if num_channels and num_channels > 1:
             audio_array = audio_array.reshape(-1, num_channels)
 
-        # Apply rate by resampling
         if self.rate != 1.0:
-            num_samples = int(len(audio_array) / self.rate)
-            if num_channels and num_channels > 1:
-                # Resample each channel separately
-                resampled = [
-                    scipy.signal.resample(audio_array[:, ch], num_samples)
-                    for ch in range(num_channels)
-                ]
-                audio_array = np.stack(resampled, axis=-1)
-            else:
-                audio_array = scipy.signal.resample(audio_array, num_samples)
+            from fractions import Fraction
 
-            # Convert back to int16
-            audio_array = np.round(audio_array).astype(np.int16)
+            speed_ratio = Fraction(1.0 / self.rate).limit_denominator(1000)
 
-        # Normalize to float32 for sounddevice
-        samples = audio_array.astype(np.float32) / np.iinfo(np.int16).max
+            audio_array = scipy.signal.resample_poly(
+                audio_array,
+                up=speed_ratio.numerator,
+                down=speed_ratio.denominator,
+                axis=0
+            )
 
-        # Play audio
+            audio_array = np.clip(
+                np.round(audio_array),
+                -32768,
+                32767
+            ).astype(np.int16)
+
+        samples = audio_array.astype(np.float32) / 32768.0
+
         sd.play(samples, samplerate=sample_rate)
 
-        # Wait for playback or interruption
-        while sd.get_stream().active:
+        stream = sd.get_stream()
+
+        while stream is not None and stream.active:
             if self._interrupt_evt.is_set():
                 sd.stop()
                 break
+
             time.sleep(0.01)
-    

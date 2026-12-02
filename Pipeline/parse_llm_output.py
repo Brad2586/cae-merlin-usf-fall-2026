@@ -1,3 +1,4 @@
+from ast import alias
 import json
 import re
 import struct
@@ -22,30 +23,34 @@ class LLMOutputParser:
         self.audio_pipeline = audio_pipeline
         self.tts = tts
         self.exit_handler = exit_handler
+        self.debug = False
 
         # Mapping-related
-        self.mappings = mappings or []       # list of mapping dicts
-        self.alias_to_name = alias_to_name or {}  # alias -> canonical name
+        self.mappings = mappings or []
+        self.alias_to_name = alias_to_name or {}
+
+        # Build an alias lookup dictionary once instead of searching
+        # through every mapping whenever a command is processed.
+        self._mappings_by_alias = {}
+
+        for mapping in self.mappings:
+            alias = (mapping.get("alias") or "").strip()
+
+        if alias:
+            self._mappings_by_alias.setdefault(alias, []).append(mapping)
 
         print("DEBUG LLMOutputParser: number of mappings =", len(self.mappings))
-        for m in self.mappings[:10]:
-            print("DEBUG LLMOutputParser mapping entry:", m)
 
     # ------------------------------------------------------------------
     # Mapping helpers
     # ------------------------------------------------------------------
 
     def _get_mappings_for_alias(self, alias_name: str):
-        """Return all mapping entries matching a given alias."""
-        if not self.mappings or not alias_name:
+        """Return mapping entries using a precomputed alias lookup."""
+        if not alias_name:
             return []
-        alias_name = alias_name.strip()
-        result = []
-        for m in self.mappings:
-            a = (m.get("alias") or "").strip()
-            if a == alias_name:
-                result.append(m)
-        return result
+
+        return self._mappings_by_alias.get(alias_name.strip(), [])
 
     # Might not need this function
     def find_mapping_for_command(self, command_name):
@@ -329,7 +334,11 @@ class LLMOutputParser:
     # ------------------------------------------------------------------
 
     def set_llm_variable(self, var_name, value, list_type=0, indices=None, alias_name=None):
-        print(f"set_llm_variable: called with var_name='{var_name}', value='{value}', alias_name='{alias_name}'")
+        if self.debug:
+            print(
+                f"set_llm_variable: called with var_name='{var_name}', "
+                f"value='{value}', alias_name='{alias_name}'"
+            )
  
         # Some LLM keys may be aliases that refer to a specific element of an
         # underlying array variable. For example:
@@ -339,20 +348,6 @@ class LLMOutputParser:
         # target the correct array element when calling set_variable.
 
         original_name = alias_name or var_name
-
-        # Normalize string values from LLM before any custom logic
-        if isinstance(value, str):
-            v_lower = value.lower()
-            if v_lower in ("true", "1", "on", "activate", "enabled"):
-                value_bool = True
-            elif v_lower in ("false", "0", "off", "deactivate", "disabled"):
-                value_bool = False
-            else:
-                value_bool = None
-        elif isinstance(value, bool):
-            value_bool = value
-        else:
-            value_bool = None
 
         # --- MAPPING-DRIVEN LOGIC (from mapping.xml) ---
         # If there is a mapping for this alias, we honor it.
