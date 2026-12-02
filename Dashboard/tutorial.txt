@@ -10,7 +10,7 @@ Select Start Merlin and wait until Merlin and Simulator Server both show green. 
 Say “Merlin”, pause briefly, then use a configured command phrase. The History tab shows verified changes, no-change skips, failures, and undo events. Full transcripts are hidden by default for privacy.
 
 4. Critical commands
-Malfunction, failure, fire, and emergency commands are read back. Say “confirm” within five seconds. Any other response or timeout cancels the command with no host write. Toggle commands are blocked unless a readable state variable is configured.
+Malfunction, failure, fire, and emergency commands execute directly once recognized and verified. Toggle commands are blocked unless a readable state variable is configured.
 
 5. Undo
 Say “Merlin, undo” within 30 seconds. Merlin restores only the most recent verified eligible change. Undo is refused after reconnect, expiry, or an external simulator-state change.

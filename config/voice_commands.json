@@ -28,19 +28,6 @@
       "toggle": true,
       "state_variable": null,
       "delay": 0.0
-    },
-    {
-      "name": "Activate Engine 5 Malfunction",
-      "phrases": [
-        "activate engine 5 malfunction",
-        "engine 5 malfunction"
-      ],
-      "variable": "MALF_IF.TOGGLE_REQ",
-      "value": 335,
-      "critical": true,
-      "toggle": true,
-      "state_variable": null,
-      "delay": 0.0
     }
   ]
 }

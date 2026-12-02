@@ -75,9 +75,6 @@ ACTIVE_MERLIN_STATES = {
     "transcribing",
     "processing",
     "busy",
-    "awaiting_confirmation",
-    "listening_for_confirmation",
-    "recording_confirmation",
 }
 
 
@@ -135,15 +132,11 @@ MERLIN_STAGE_INFO = {
     "transcribing": ("Transcribing...", ACCENT, 4, 3, "5. Transcribing", (PILL_ACTIVE_BLUE_BG, PILL_ACTIVE_BLUE_FG)),
     "processing": ("Processing...", ACCENT, 4, 3, "5. Processing", (PILL_ACTIVE_BLUE_BG, PILL_ACTIVE_BLUE_FG)),
     "busy": ("Processing...", ACCENT, 4, 3, "5. Processing", (PILL_ACTIVE_BLUE_BG, PILL_ACTIVE_BLUE_FG)),
-    "awaiting_confirmation": ("Awaiting Confirmation", WARNING, 4, 3, "5. Confirming", (PILL_ACTIVE_WARN_BG, PILL_ACTIVE_WARN_FG)),
-    "listening_for_confirmation": ("Listening For Confirm", WARNING, 1, 0, "5. Confirming", (PILL_ACTIVE_WARN_BG, PILL_ACTIVE_WARN_FG)),
-    "recording_confirmation": ("Recording Confirm...", WARNING, 2, 1, "5. Confirming", (PILL_ACTIVE_WARN_BG, PILL_ACTIVE_WARN_FG)),
 }
 
 OUTCOME_COLORS = {
     "verified": SUCCESS,
     "undone": WARNING,
-    "awaiting_confirmation": WARNING,
     "low_confidence": DANGER,
     "cancelled": DANGER,
     "blocked": DANGER,

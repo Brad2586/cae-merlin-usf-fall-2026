@@ -7,7 +7,7 @@ Use Python 3.11.9 for development. Install the pinned project dependencies, stag
 Start `Pipeline/main.py`. Tune audio, reconnect, safety and privacy behavior in `config/config.json`; do not change source for site-specific settings. A readiness fault disables voice dispatch and is shown in `Logs/runtime_status.json`.
 
 ## 3. Command use
-Say “Merlin,” followed by a configured phrase. Critical malfunction, failure, fire and emergency commands require an explicit “confirm” reply within five seconds. “Cancel” or “undo” restores only the most recent eligible verified change within 30 seconds. Disconnected, ambiguous, low-confidence and out-of-range commands do not write to the host.
+Say “Merlin,” followed by a configured phrase. “Cancel” or “undo” restores only the most recent eligible verified change within 30 seconds. Disconnected, ambiguous, low-confidence and out-of-range commands do not write to the host.
 
 ## 4. Command generation
 Run `python Tools/command_generator.py` and provide the command, host variable, type/value or range, phrase, index, delay and safety fields. Parameterized phrases contain `{value}`. The generator validates normalized phrase conflicts and commits affected files as one rollback-protected transaction. Restart Merlin to reload definitions; model retraining is not required.

@@ -87,44 +87,6 @@ class AudioNoiseReductionTests(unittest.TestCase):
         self.assertEqual(pipeline.transcribe(np.array([], dtype=np.float32)), "")
         self.assertEqual(pipeline.last_confidence, 0.0)
 
-    def test_listen_for_reply_drains_stream_relaxes_min_duration_and_strips_punctuation(self):
-        class FakeStream:
-            def __init__(self, buffered):
-                self.buffered = buffered
-                self.reads = []
-
-            def get_read_available(self):
-                return self.buffered
-
-            def read(self, count, exception_on_overflow=False):
-                self.reads.append(count)
-                self.buffered = max(0, self.buffered - count)
-                return b"\x00" * (count * 2)
-
-        pipeline = self.make_pipeline()
-        pipeline.stream = FakeStream(buffered=2400)
-        pipeline.speech_start_timeout = 5.0
-        pipeline.minimum_command_duration = 0.25
-        observed = {}
-
-        def fake_record():
-            observed["buffered_after_drain"] = pipeline.stream.buffered
-            observed["timeout"] = pipeline.speech_start_timeout
-            observed["min_duration"] = pipeline.minimum_command_duration
-            return np.ones(1600, dtype=np.float32)
-
-        pipeline.record_until_silence = fake_record
-        pipeline.transcribe = lambda _audio: "Confirm!"
-
-        reply = pipeline.listen_for_reply(timeout=12.0)
-
-        self.assertEqual(reply, "confirm")
-        self.assertEqual(observed["buffered_after_drain"], 0)
-        self.assertEqual(observed["timeout"], 12.0)
-        self.assertLessEqual(observed["min_duration"], 0.12)
-        self.assertEqual(pipeline.speech_start_timeout, 5.0)
-        self.assertEqual(pipeline.minimum_command_duration, 0.25)
-
     def test_record_until_silence_emits_listening_recording_and_complete_stages(self):
         class SequenceStream:
             def __init__(self, frames):
@@ -142,7 +104,6 @@ class AudioNoiseReductionTests(unittest.TestCase):
         pipeline.pre_speech_buffer = 0.06
         pipeline.speech_confirmation_frames = 2
         pipeline.minimum_command_duration = 0.06
-        pipeline._reply_mode = False
         events = []
         pipeline.status_callback = lambda **kw: events.append(kw)
         pipeline.stream = SequenceStream([silence, speech, speech, speech, silence, silence, silence])
@@ -155,20 +116,8 @@ class AudioNoiseReductionTests(unittest.TestCase):
             ["listening_for_command", "recording", "recording_complete"],
         )
 
-        # Confirmation reply mode emits confirmation-specific stages.
-        events.clear()
-        pipeline._reply_mode = True
-        pipeline.stream = SequenceStream([speech, speech, speech, silence, silence, silence])
-        audio = pipeline.record_until_silence()
-        self.assertGreater(audio.size, 0)
-        self.assertEqual(
-            [event["merlin_state"] for event in events],
-            ["listening_for_confirmation", "recording_confirmation", "recording_complete"],
-        )
-
         # Timeout reports no_speech cleanly.
         events.clear()
-        pipeline._reply_mode = False
         pipeline.speech_start_timeout = 0.06
         pipeline.stream = SequenceStream([silence, silence, silence])
         audio = pipeline.record_until_silence()

@@ -162,6 +162,24 @@
         <value>334</value>
         <time>0.3</time>
     </command>
+        <command>
+        <name>Activate Engine 5 Malfunction</name>
+        <variable>MALF_IF.TOGGLE_REQ</variable>
+        <common_name>Engine 5 Malfunction</common_name>
+        <alias>ENGINE_5_MALF</alias>
+        <action>enable</action>
+        <value>335</value>
+        <time>0.3</time>
+    </command>
+    <command>
+        <name>Deactivate Engine 5 Malfunction</name>
+        <variable>MALF_IF.TOGGLE_REQ</variable>
+        <common_name>Engine 5 Malfunction</common_name>
+        <alias>ENGINE_5_MALF</alias>
+        <action>disable</action>
+        <value>335</value>
+        <time>0.3</time>
+    </command>
 
     <!-- Total freeze -->
     <command>

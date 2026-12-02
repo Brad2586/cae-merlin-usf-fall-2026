@@ -20,7 +20,6 @@ class LLMOutputParser:
         confidence_threshold=0.60,
         undo_window_seconds=30.0,
         condition_engine=None,
-        confirm_window_seconds=5.0,
     ):
         self.communication_client = communication_client
         self.host_dict = host_dict
@@ -30,7 +29,6 @@ class LLMOutputParser:
         self.exit_handler = exit_handler
         self.status_store = status_store
         self.confidence_threshold = float(confidence_threshold)
-        self.confirm_window_seconds = float(confirm_window_seconds)
         self.undo_buffer = UndoBuffer(undo_window_seconds)
         self.session_generation = 0
         self.condition_engine = condition_engine
@@ -353,59 +351,6 @@ class LLMOutputParser:
             )
         except OSError as exc:
             log("[STATUS]", f"Unable to record requested change: {exc}")
-
-    def _confirm_critical(self, description):
-        prompt = f"Confirm critical command: {description}. Say confirm."
-        print(f"[CONFIRM] {prompt}")
-        log("[CONFIRM]", f"Requested confirmation: {description}")
-        self._update_status(
-            merlin_state="awaiting_confirmation",
-            last_outcome="awaiting_confirmation",
-            last_change=f"Pending confirmation — {description}",
-            message=f"Say 'confirm' within {self.confirm_window_seconds:g}s: {description}",
-        )
-        self._say(prompt, priority="critical", wait=True)
-        if self.audio_pipeline is None:
-            log("[CANCELLED]", "No audio pipeline available for confirmation")
-            self._update_status(
-                last_outcome="cancelled",
-                last_change="None — critical command cancelled (no audio input)",
-                message="Critical command cancelled (no audio input).",
-            )
-            return False
-        try:
-            if hasattr(self.audio_pipeline, "listen_for_reply"):
-                reply = self.audio_pipeline.listen_for_reply(
-                    timeout=self.confirm_window_seconds
-                )
-            else:
-                reply = self.audio_pipeline.listen_and_transcribe()
-        except (OSError, RuntimeError):
-            log("[CANCELLED]", "Audio error during confirmation")
-            self._update_status(
-                last_outcome="cancelled",
-                last_change="None — critical command cancelled (audio error)",
-                message="Critical command cancelled (audio error).",
-            )
-            return False
-        accepted = str(reply).strip(" .,!?").casefold() in {"confirm", "yes"}
-        if not accepted:
-            print("[CANCELLED] Command cancelled.")
-            log("[CANCELLED]", f"Confirmation declined or timed out for {description}")
-            self._update_status(
-                last_outcome="cancelled",
-                last_change="None — critical command cancelled",
-                message="Critical command cancelled.",
-            )
-            self._say("Command cancelled.", priority="critical")
-        else:
-            print("[CONFIRM] Confirmed.")
-            log("[CONFIRM]", f"Confirmed: {description}")
-            self._update_status(
-                merlin_state="processing",
-                message=f"Confirmed — applying {description}...",
-            )
-        return accepted
 
     def undo_last(self):
         """Restore the verified most-recent value when it is still eligible."""
@@ -851,9 +796,6 @@ class LLMOutputParser:
             malf_value = m["value"]         # e.g. 331
             idx = m["index"]                # e.g. 0 (array index) or None
             delay = m.get("time")           # e.g. 0.3, or None
-            critical = bool(m.get("critical")) or bool(
-                re.search(r"(malf|fail|fire|emer)", m.get("command_name", ""), re.I)
-            )
             toggle = bool(m.get("toggle")) or target_var.endswith("TOGGLE_REQ")
             state_variable = m.get("state_variable")
 
@@ -934,12 +876,6 @@ class LLMOutputParser:
                     )
                     self._say(msg)
                     return True
-
-            if critical and not self._confirm_critical(
-                f"{m.get('command_name') or target_var}; target {target_var}; "
-                f"index {idx if idx is not None else 'scalar'}; value {malf_value}"
-            ):
-                return False
 
             # Check Before Set
             if num_dims > 0:
@@ -1175,11 +1111,6 @@ class LLMOutputParser:
                 )
                 self._say(msg)
                 return True
-
-        if command_meta.get("critical") and not self._confirm_critical(
-            f"{common_name}, value {value}"
-        ):
-            return False
 
         # Check Before Set
         result = self.set_variable_if_changed(

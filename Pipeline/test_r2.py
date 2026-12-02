@@ -257,10 +257,6 @@ def test_fire_sets_flameout_and_malfunction_sets_toggle():
         def say(self, message, priority="normal"):
             pass
 
-    class ConfirmingAudio:
-        def listen_for_reply(self, timeout=5.0):
-            return "confirm"
-
     client = RecordingClient()
     parser = LLMOutputParser(
         communication_client=client,
@@ -283,7 +279,7 @@ def test_fire_sets_flameout_and_malfunction_sets_toggle():
             },
         },
         llm=None,
-        audio_pipeline=ConfirmingAudio(),
+        audio_pipeline=None,
         tts=SilentTTS(),
         exit_handler=None,
         mappings=[

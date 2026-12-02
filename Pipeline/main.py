@@ -439,7 +439,6 @@ if __name__ == "__main__":
         status_store=runtime_status,
         confidence_threshold=get_safety_settings()["confidence_threshold"],
         undo_window_seconds=get_safety_settings()["cancel_window_s"],
-        confirm_window_seconds=get_safety_settings()["confirm_window_s"],
         condition_engine=condition_engine,
     )
     communication_client.on_disconnect = lambda _reason: parser.undo_buffer.clear()

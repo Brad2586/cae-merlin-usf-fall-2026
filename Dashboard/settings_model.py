@@ -24,7 +24,6 @@ ADVANCED_FIELDS = (
     ("communication.io_timeout", "Host I/O timeout (seconds)", "float", None),
     ("communication.reconnect_initial_delay", "First retry delay", "float", None),
     ("communication.reconnect_max_delay", "Maximum retry delay", "float", None),
-    ("safety.confirm_window_s", "Confirmation window", "float", None),
     ("safety.cancel_window_s", "Undo window", "float", None),
     ("logging.retain_transcripts", "Retain transcripts (diagnostic)", "bool", None),
 )
