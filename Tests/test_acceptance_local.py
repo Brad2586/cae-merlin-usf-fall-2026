@@ -284,6 +284,73 @@ class SafetyAcceptanceTests(unittest.TestCase):
             "low_confidence",
         )
 
+    def test_critical_confirmation_waits_for_tts_and_handles_punctuation_and_cancel(self):
+        host = {"A": {"list_type": 0, "index": 1, "type": 1, "num_dims": 0, "dimensions": [], "common_name": "A"}}
+        payload = json.dumps({
+            "Type": "command", "parameters_keys": ["A"],
+            "parameters_values": [True], "critical": True, "confidence": 0.85,
+        })
+        events = []
+
+        class BlockingSpeaker:
+            def wait_until_done(self):
+                pass
+
+            def say(self, message, wait=False, priority="normal"):
+                events.append(("say", wait, priority, message))
+
+        class RecordingAudio:
+            def __init__(self, reply):
+                self.reply = reply
+                self.timeout = None
+
+            def listen_for_reply(self, timeout=5.0):
+                self.timeout = timeout
+                events.append(("listen", timeout))
+                return self.reply
+
+        client = StatefulClient({"A": b"\x00"})
+        client.host = host
+        audio = RecordingAudio("Confirm!")
+        status_store = mock.Mock()
+        parser = LLMOutputParser(
+            client,
+            host,
+            None,
+            audio,
+            BlockingSpeaker(),
+            None,
+            status_store=status_store,
+            confirm_window_seconds=8.0,
+        )
+        with mock.patch("parse_llm_output.time.sleep"):
+            self.assertTrue(parser.parse_LLM_output(payload))
+        self.assertEqual(events[0][0], "say")
+        self.assertTrue(events[0][1])
+        self.assertEqual(events[1], ("listen", 8.0))
+        self.assertEqual(len(client.calls), 1)
+
+        events.clear()
+        client = StatefulClient({"A": b"\x00"})
+        client.host = host
+        status_store = mock.Mock()
+        parser = LLMOutputParser(
+            client,
+            host,
+            None,
+            RecordingAudio("no"),
+            BlockingSpeaker(),
+            None,
+            status_store=status_store,
+            confirm_window_seconds=6.0,
+        )
+        with mock.patch("parse_llm_output.time.sleep"):
+            self.assertFalse(parser.parse_LLM_output(payload))
+        self.assertEqual(client.calls, [])
+        outcomes = [call.kwargs.get("last_outcome") for call in status_store.update.call_args_list]
+        self.assertIn("awaiting_confirmation", outcomes)
+        self.assertIn("cancelled", outcomes)
+
 
 class ConditionAcceptanceTests(unittest.TestCase):
     def test_t3_2_fifteen_violations_make_zero_writes(self):

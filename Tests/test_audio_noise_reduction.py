@@ -47,6 +47,84 @@ class AudioNoiseReductionTests(unittest.TestCase):
             np.sqrt(np.mean(rumble * rumble)) * 0.3,
         )
 
+    def test_transcribe_disables_timestamps_and_guards_non_finite_scores(self):
+        class FakeSegment:
+            def __init__(self, text, avg_logprob, no_speech_prob):
+                self.text = text
+                self.avg_logprob = avg_logprob
+                self.no_speech_prob = no_speech_prob
+
+        class FakeWhisper:
+            def __init__(self, segments):
+                self.segments = segments
+                self.kwargs = None
+
+            def transcribe(self, audio, **kwargs):
+                self.kwargs = kwargs
+                return iter(self.segments), None
+
+        class IdentityNormalizer:
+            def normalize(self, text):
+                return text
+
+        pipeline = self.make_pipeline()
+        pipeline.noise_reduction_enabled = False
+        pipeline.whisper_beam_size = 1
+        pipeline.normalizer = IdentityNormalizer()
+        pipeline.fw = FakeWhisper([FakeSegment(" enable altitude freeze", -0.2, 0.05)])
+
+        audio = np.ones(1600, dtype=np.float32) * 0.5
+        text = pipeline.transcribe(audio)
+
+        self.assertEqual(text, " enable altitude freeze")
+        self.assertTrue(pipeline.fw.kwargs["without_timestamps"])
+        self.assertGreater(pipeline.last_confidence, 0.75)
+
+        pipeline.fw = FakeWhisper([FakeSegment(" garbled", float("nan"), 0.0)])
+        pipeline.transcribe(audio)
+        self.assertEqual(pipeline.last_confidence, 0.0)
+
+        self.assertEqual(pipeline.transcribe(np.array([], dtype=np.float32)), "")
+        self.assertEqual(pipeline.last_confidence, 0.0)
+
+    def test_listen_for_reply_drains_stream_relaxes_min_duration_and_strips_punctuation(self):
+        class FakeStream:
+            def __init__(self, buffered):
+                self.buffered = buffered
+                self.reads = []
+
+            def get_read_available(self):
+                return self.buffered
+
+            def read(self, count, exception_on_overflow=False):
+                self.reads.append(count)
+                self.buffered = max(0, self.buffered - count)
+                return b"\x00" * (count * 2)
+
+        pipeline = self.make_pipeline()
+        pipeline.stream = FakeStream(buffered=2400)
+        pipeline.speech_start_timeout = 5.0
+        pipeline.minimum_command_duration = 0.25
+        observed = {}
+
+        def fake_record():
+            observed["buffered_after_drain"] = pipeline.stream.buffered
+            observed["timeout"] = pipeline.speech_start_timeout
+            observed["min_duration"] = pipeline.minimum_command_duration
+            return np.ones(1600, dtype=np.float32)
+
+        pipeline.record_until_silence = fake_record
+        pipeline.transcribe = lambda _audio: "Confirm!"
+
+        reply = pipeline.listen_for_reply(timeout=12.0)
+
+        self.assertEqual(reply, "confirm")
+        self.assertEqual(observed["buffered_after_drain"], 0)
+        self.assertEqual(observed["timeout"], 12.0)
+        self.assertLessEqual(observed["min_duration"], 0.12)
+        self.assertEqual(pipeline.speech_start_timeout, 5.0)
+        self.assertEqual(pipeline.minimum_command_duration, 0.25)
+
 
 if __name__ == "__main__":
     unittest.main()

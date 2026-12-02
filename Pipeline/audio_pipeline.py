@@ -265,6 +265,7 @@ class AudioPipeline:
         # audio taken in as flat32 numpy array at 16kHz 
         # newer faster whisper transcription used here
         if audio.size == 0:
+            self.last_confidence = 0.0
             return ""
         audio = self._reduce_noise(audio)
         audio = audio - np.mean(audio)
@@ -278,18 +279,26 @@ class AudioPipeline:
             language="en",
             beam_size=self.whisper_beam_size,
             condition_on_previous_text=False,
-            vad_filter=True)
+            vad_filter=True,
+            without_timestamps=True,
+        )
         segments = list(segments)
         text = "".join(seg.text for seg in segments)
         if segments:
-            scores = [
-                max(0.0, min(1.0, math.exp(float(getattr(seg, "avg_logprob", 0.0)))
-                             * (1.0 - float(getattr(seg, "no_speech_prob", 0.0)))))
-                for seg in segments
-            ]
+            scores = []
+            for seg in segments:
+                avg_logprob = float(getattr(seg, "avg_logprob", 0.0))
+                no_speech_prob = float(getattr(seg, "no_speech_prob", 0.0))
+                if not math.isfinite(avg_logprob) or not math.isfinite(no_speech_prob):
+                    scores.append(0.0)
+                    continue
+                scores.append(
+                    max(0.0, min(1.0, math.exp(avg_logprob) * (1.0 - no_speech_prob)))
+                )
             self.last_confidence = sum(scores) / len(scores)
         else:
             self.last_confidence = 0.0
+        log("[CONFIDENCE]", f"score={self.last_confidence:.3f}")
         log("[TRANSCRIPTION_BEFORE]", text)
         text = self.normalizer.normalize(text)
 
@@ -307,15 +316,32 @@ class AudioPipeline:
         log("[TRANSCRIPTION_AFTER]", transcription, transcribe_time)
         return transcription
 
+    def _drain_input_stream(self):
+        """Discard buffered microphone audio accumulated during TTS playback."""
+        stream = getattr(self, "stream", None)
+        if stream is None or not hasattr(stream, "get_read_available"):
+            return
+        try:
+            available = stream.get_read_available()
+            while available > 0:
+                stream.read(min(available, FRAME_SIZE * 4), exception_on_overflow=False)
+                available = stream.get_read_available()
+        except OSError:
+            pass
+
     def listen_for_reply(self, timeout=5.0):
         """Capture a short confirmation response without another wake word."""
         original_timeout = self.speech_start_timeout
-        self.speech_start_timeout = min(max(float(timeout), 0.5), 5.0)
+        original_min_duration = self.minimum_command_duration
+        self.speech_start_timeout = min(max(float(timeout), 0.5), 30.0)
+        self.minimum_command_duration = min(self.minimum_command_duration, 0.12)
         try:
+            self._drain_input_stream()
             audio = self.record_until_silence()
-            return self.transcribe(audio).strip().lower().rstrip(".")
+            return self.transcribe(audio).strip().lower().rstrip(".!?,")
         finally:
             self.speech_start_timeout = original_timeout
+            self.minimum_command_duration = original_min_duration
 
     def close(self):
         self.stream.stop_stream()

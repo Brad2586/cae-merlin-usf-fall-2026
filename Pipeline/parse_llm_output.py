@@ -20,6 +20,7 @@ class LLMOutputParser:
         confidence_threshold=0.60,
         undo_window_seconds=30.0,
         condition_engine=None,
+        confirm_window_seconds=5.0,
     ):
         self.communication_client = communication_client
         self.host_dict = host_dict
@@ -29,6 +30,7 @@ class LLMOutputParser:
         self.exit_handler = exit_handler
         self.status_store = status_store
         self.confidence_threshold = float(confidence_threshold)
+        self.confirm_window_seconds = float(confirm_window_seconds)
         self.undo_buffer = UndoBuffer(undo_window_seconds)
         self.session_generation = 0
         self.condition_engine = condition_engine
@@ -300,11 +302,24 @@ class LLMOutputParser:
     # General helpers
     # ------------------------------------------------------------------
 
-    def _say(self, message, priority="normal"):
+    def _say(self, message, priority="normal", wait=False):
         if self.tts is not None:
-            self.tts.say(message, priority=priority)
+            if wait and hasattr(self.tts, "wait_until_done"):
+                self.tts.say(message, wait=True, priority=priority)
+                time.sleep(0.15)
+            else:
+                self.tts.say(message, priority=priority)
+
+    def _update_status(self, **fields):
+        if self.status_store is None:
+            return
+        try:
+            self.status_store.update(**fields)
+        except OSError as exc:
+            log("[STATUS]", f"Unable to update runtime status: {exc}")
 
     def _record_change(self, variable, value, common_name, status="verified"):
+        print(f"[{status.upper()}] {common_name} ({variable}) = {value}")
         if self.status_store is None:
             return
         try:
@@ -316,31 +331,66 @@ class LLMOutputParser:
                 outcome=status,
                 **(self._last_write_context if status == "verified" else {}),
             )
-            self.status_store.update(last_outcome=status)
+            self.status_store.update(
+                last_outcome=status,
+                message=f"{status.replace('_', ' ').title()}: {common_name} = {value}",
+            )
         except OSError as exc:
             log("[STATUS]", f"Unable to record requested change: {exc}")
 
     def _confirm_critical(self, description):
-        self._say(f"Confirm critical command: {description}", priority="critical")
+        prompt = f"Confirm critical command: {description}. Say confirm."
+        print(f"[CONFIRM] {prompt}")
+        log("[CONFIRM]", f"Requested confirmation: {description}")
+        self._update_status(
+            merlin_state="processing",
+            last_outcome="awaiting_confirmation",
+            message=f"Say 'confirm' within {self.confirm_window_seconds:g}s: {description}",
+        )
+        self._say(prompt, priority="critical", wait=True)
         if self.audio_pipeline is None:
+            log("[CANCELLED]", "No audio pipeline available for confirmation")
+            self._update_status(
+                last_outcome="cancelled",
+                message="Critical command cancelled (no audio input).",
+            )
             return False
         try:
             if hasattr(self.audio_pipeline, "listen_for_reply"):
-                reply = self.audio_pipeline.listen_for_reply(timeout=5.0)
+                reply = self.audio_pipeline.listen_for_reply(
+                    timeout=self.confirm_window_seconds
+                )
             else:
                 reply = self.audio_pipeline.listen_and_transcribe()
         except (OSError, RuntimeError):
+            log("[CANCELLED]", "Audio error during confirmation")
+            self._update_status(
+                last_outcome="cancelled",
+                message="Critical command cancelled (audio error).",
+            )
             return False
-        accepted = str(reply).strip().casefold() in {"confirm", "yes"}
+        accepted = str(reply).strip(" .,!?").casefold() in {"confirm", "yes"}
         if not accepted:
+            print("[CANCELLED] Command cancelled.")
+            log("[CANCELLED]", f"Confirmation declined or timed out for {description}")
+            self._update_status(
+                last_outcome="cancelled",
+                message="Critical command cancelled.",
+            )
             self._say("Command cancelled.", priority="critical")
+        else:
+            print("[CONFIRM] Confirmed.")
+            log("[CONFIRM]", f"Confirmed: {description}")
         return accepted
 
     def undo_last(self):
         """Restore the verified most-recent value when it is still eligible."""
         record = self.undo_buffer.latest
         if record is None:
-            self._say("There is no eligible change to undo.", priority="critical")
+            msg = "There is no eligible change to undo."
+            print(f"[UNDO] {msg}")
+            self._update_status(last_outcome="undo_unavailable", message=msg)
+            self._say(msg, priority="critical")
             return False
         record_meta = self.host_dict[record.variable]
         whole_array = bool(record_meta.get("num_dims")) and not record.dimensions
@@ -357,10 +407,10 @@ class LLMOutputParser:
             if current is not None else None
         )
         if eligible is None:
-            self._say(
-                "The last change cannot be safely undone because it expired or the simulator state changed.",
-                priority="critical",
-            )
+            msg = "The last change cannot be safely undone because it expired or the simulator state changed."
+            print(f"[UNDO] {msg}")
+            self._update_status(last_outcome="undo_unavailable", message=msg)
+            self._say(msg, priority="critical")
             return False
         meta = self.host_dict[eligible.variable]
         try:
@@ -369,7 +419,10 @@ class LLMOutputParser:
                 dimensions=list(eligible.dimensions),
             )
         except (OSError, ConnectionError):
-            self._say("Unable to undo while the simulator is disconnected.", priority="critical")
+            msg = "Unable to undo while the simulator is disconnected."
+            print(f"[UNDO] {msg}")
+            self._update_status(last_outcome="failed", message=msg)
+            self._say(msg, priority="critical")
             return False
         restored = (
             self._read_host_bytes(eligible.variable)
@@ -377,9 +430,13 @@ class LLMOutputParser:
             else self.read_host_value(eligible.variable, list(eligible.dimensions))
         )
         if restored != eligible.previous_value:
-            self._say("The undo outcome could not be verified.", priority="critical")
+            msg = "The undo outcome could not be verified."
+            print(f"[UNDO] {msg}")
+            self._update_status(last_outcome="failed", message=msg)
+            self._say(msg, priority="critical")
             return False
         self.undo_buffer.clear()
+        print(f"[UNDO] Restored {eligible.variable}")
         log("[UNDO]", f"Restored {eligible.variable}")
         if self.status_store is not None:
             self.status_store.record_change(
@@ -391,7 +448,10 @@ class LLMOutputParser:
                 dimensions=list(eligible.dimensions),
                 session_generation=eligible.session_generation,
             )
-            self.status_store.update(last_outcome="undone")
+            self.status_store.update(
+                last_outcome="undone",
+                message=f"Undone: restored {eligible.variable}.",
+            )
         self._say("The last change was undone.", priority="normal")
         return True
 
@@ -442,15 +502,16 @@ class LLMOutputParser:
                     )
                 )
                 if confidence < self.confidence_threshold:
+                    rejection_msg = (
+                        f"Command rejected: confidence {confidence:.3f} is below "
+                        f"the {self.confidence_threshold:.3f} threshold. Please repeat."
+                    )
+                    print(f"[LOW_CONFIDENCE] {rejection_msg}")
                     log("[LOW_CONFIDENCE]", f"Rejected confidence={confidence:.3f}")
-                    if self.status_store is not None:
-                        self.status_store.update(
-                            last_outcome="low_confidence",
-                            message=(
-                                f"Command rejected: confidence {confidence:.3f} is below "
-                                f"the {self.confidence_threshold:.3f} threshold. Please repeat."
-                            ),
-                        )
+                    self._update_status(
+                        last_outcome="low_confidence",
+                        message=rejection_msg,
+                    )
                     self._say("I did not catch that. Please repeat.", priority="critical")
                     return False
                 keys = data.get("parameters_keys", [])
@@ -787,23 +848,28 @@ class LLMOutputParser:
 
             if toggle:
                 if not state_variable or state_variable not in self.host_dict:
-                    self._say(
-                        f"Blocked {common_name}: no readable malfunction state variable is configured.",
-                        priority="critical",
-                    )
+                    msg = f"Blocked {common_name}: no readable malfunction state variable is configured."
+                    print(f"[TOGGLE_BLOCKED] {msg}")
+                    log("[TOGGLE_BLOCKED]", msg)
+                    self._update_status(last_outcome="blocked", message=msg)
+                    self._say(msg, priority="critical")
                     return False
                 state_meta = self.host_dict[state_variable]
                 state_indices = index_list if state_meta.get("num_dims") else []
                 state_bytes = self.read_host_value(state_variable, state_indices)
                 if state_bytes is None:
-                    self._say(
-                        f"Blocked {common_name}: current malfunction state is unavailable.",
-                        priority="critical",
-                    )
+                    msg = f"Blocked {common_name}: current malfunction state is unavailable."
+                    print(f"[TOGGLE_BLOCKED] {msg}")
+                    log("[TOGGLE_BLOCKED]", msg)
+                    self._update_status(last_outcome="blocked", message=msg)
+                    self._say(msg, priority="critical")
                     return False
                 active = bool(self._decode_host_value(state_variable, state_bytes))
                 if active == value_bool:
-                    self._say(f"No change. {common_name} is already in the requested state.")
+                    msg = f"No change. {common_name} is already in the requested state."
+                    print(f"[SKIPPED] {msg}")
+                    self._update_status(last_outcome="skipped", message=msg)
+                    self._say(msg)
                     return True
 
             if critical and not self._confirm_critical(
@@ -1008,21 +1074,26 @@ class LLMOutputParser:
         if command_meta.get("toggle"):
             state_variable = command_meta.get("state_variable")
             if not state_variable or state_variable not in self.host_dict:
-                self._say(
-                    f"Toggle state is not configured for {common_name}.",
-                    priority="critical",
-                )
+                msg = f"Toggle state is not configured for {common_name}."
+                print(f"[TOGGLE_BLOCKED] {msg}")
+                log("[TOGGLE_BLOCKED]", msg)
+                self._update_status(last_outcome="blocked", message=msg)
+                self._say(msg, priority="critical")
                 return False
             current_state = self.read_host_value(state_variable, [])
             if current_state is None or value_bool is None:
-                self._say(
-                    f"Unable to verify the current state of {common_name}.",
-                    priority="critical",
-                )
+                msg = f"Unable to verify the current state of {common_name}."
+                print(f"[TOGGLE_BLOCKED] {msg}")
+                log("[TOGGLE_BLOCKED]", msg)
+                self._update_status(last_outcome="blocked", message=msg)
+                self._say(msg, priority="critical")
                 return False
             state_active = bool(self._decode_host_value(state_variable, current_state))
             if state_active == value_bool:
-                self._say(f"No change. {common_name} is already in the requested state.")
+                msg = f"No change. {common_name} is already in the requested state."
+                print(f"[SKIPPED] {msg}")
+                self._update_status(last_outcome="skipped", message=msg)
+                self._say(msg)
                 return True
 
         if command_meta.get("critical") and not self._confirm_critical(

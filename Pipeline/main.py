@@ -62,8 +62,17 @@ def run_voice_pipeline():
 
 def _run_one_voice_command():
         """Capture and execute one request while the SN7 gate is held."""
-        runtime_status.update(merlin_state="listening", message="Waiting for wake word")
+        current_message = runtime_status.snapshot().get("message") or ""
+        if not current_message or current_message in {
+            "Starting Merlin",
+            "Merlin is ready",
+            "Processing voice command",
+        }:
+            runtime_status.update(merlin_state="listening", message="Waiting for wake word")
+        else:
+            runtime_status.update(merlin_state="listening")
         text = audio_pipeline.listen_and_transcribe()
+        confidence = getattr(audio_pipeline, "last_confidence", 1.0)
         runtime_status.update(
             merlin_state="processing",
             last_transcription=text,
@@ -71,6 +80,8 @@ def _run_one_voice_command():
         )
         print("\nTranscription:")
         print(text)
+        if text:
+            print(f"Confidence: {confidence:.3f}")
 
         if not text:
             return
@@ -94,7 +105,7 @@ def _run_one_voice_command():
         print("Output:\n", llm_output)
         parser.parse_LLM_output(
             llm_output,
-            confidence_override=getattr(audio_pipeline, "last_confidence", 1.0),
+            confidence_override=confidence,
         )
 
 
@@ -415,6 +426,7 @@ if __name__ == "__main__":
         status_store=runtime_status,
         confidence_threshold=get_safety_settings()["confidence_threshold"],
         undo_window_seconds=get_safety_settings()["cancel_window_s"],
+        confirm_window_seconds=get_safety_settings()["confirm_window_s"],
         condition_engine=condition_engine,
     )
     communication_client.on_disconnect = lambda _reason: parser.undo_buffer.clear()
