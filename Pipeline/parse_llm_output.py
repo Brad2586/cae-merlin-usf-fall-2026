@@ -769,7 +769,8 @@ class LLMOutputParser:
             alias_mappings = []
         # print("DEBUG: alias_mappings for", alias_name, "=", alias_mappings)
 
-        if alias_mappings:
+        uses_spoken_value = any(m.get("action") == "set" for m in alias_mappings)
+        if alias_mappings and not uses_spoken_value:
             if value_bool is True:
                 requested_action = "enable"
             elif value_bool is False:

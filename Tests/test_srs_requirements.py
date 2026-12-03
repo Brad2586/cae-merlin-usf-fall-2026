@@ -87,18 +87,42 @@ class DeliveryRequirementTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             variables = root / "variables.xml"
-            commands = root / "commands.json"
-            variables.write_text('<variables><variable name="VOLUME" type="double"/></variables>', encoding="utf-8")
+            mapping = root / "mapping.xml"
+            commands = root / "voice_commands.json"
+            variables.write_text(
+                '<variables>'
+                '<variable name="VOLUME" type="double"/>'
+                '<variable name="MALF_IF.TOGGLE_REQ" type="int32"/>'
+                '<variable name="MALF.STATE" type="boolean"/>'
+                '</variables>',
+                encoding="utf-8",
+            )
             commands.write_text('{"commands":[]}', encoding="utf-8")
             result = add_command(
                 name="Set volume", variable="VOLUME", raw_value=None,
                 phrases=["set volume to {value} percent"], value_range=[0, 1],
                 delay=0.1, critical=False, variables_path=variables,
-                commands_path=commands,
+                mapping_path=mapping, commands_path=commands,
             )
             self.assertEqual(result["range"], [0, 1])
             self.assertEqual(result["delay"], 0.1)
-            self.assertEqual(CommandRegistry(commands).match("set volume to 50 percent")["parameters_values"], [0.5])
+            add_command(
+                name="Toggle Custom Fault", variable="MALF_IF.TOGGLE_REQ", raw_value="399",
+                phrases=["toggle custom fault"], delay=0.3, critical=True,
+                toggle=True, state_variable="MALF.STATE",
+                variables_path=variables, mapping_path=mapping, commands_path=commands,
+            )
+            registry = CommandRegistry(commands, mapping)
+            matched_param = registry.match("set volume to 50 percent")
+            self.assertEqual(matched_param["parameters_values"], [0.5])
+            self.assertEqual(matched_param["delay"], 0.1)
+            self.assertEqual(registry.match("set volume to 101 percent")["Type"], "error")
+            matched_toggle = registry.match("toggle custom fault")
+            self.assertEqual(matched_toggle["parameters_values"], [399])
+            self.assertEqual(matched_toggle["delay"], 0.3)
+            self.assertTrue(matched_toggle["critical"])
+            self.assertTrue(matched_toggle["toggle"])
+            self.assertEqual(matched_toggle["state_variable"], "MALF.STATE")
 
     def test_manifest_accepts_valid_and_rejects_tamper(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -115,11 +139,13 @@ class DeliveryRequirementTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             variables = root / "variables.xml"
-            commands = root / "commands.json"
+            mapping = root / "mapping.xml"
+            commands = root / "voice_commands.json"
             variables.write_text("<variables/>", encoding="utf-8")
+            mapping.write_text("<mappings/>", encoding="utf-8")
             commands.write_text('{"commands":[]}', encoding="utf-8")
             original_variables = variables.read_text(encoding="utf-8")
-            original_commands = commands.read_text(encoding="utf-8")
+            original_mapping = mapping.read_text(encoding="utf-8")
             real_write = command_generator._atomic_write
             calls = 0
 
@@ -135,10 +161,11 @@ class DeliveryRequirementTests(unittest.TestCase):
                     add_command(
                         name="Test", variable="NEW", raw_value="1",
                         phrases=["test command"], variable_type="int32",
-                        variables_path=variables, commands_path=commands,
+                        variables_path=variables, mapping_path=mapping,
+                        commands_path=commands,
                     )
             self.assertEqual(variables.read_text(encoding="utf-8"), original_variables)
-            self.assertEqual(commands.read_text(encoding="utf-8"), original_commands)
+            self.assertEqual(mapping.read_text(encoding="utf-8"), original_mapping)
 
     def test_benchmark_aggregation_and_selection(self):
         run = summarize_run(196, 200, [0.1, 0.2, 0.3], 100, 50)

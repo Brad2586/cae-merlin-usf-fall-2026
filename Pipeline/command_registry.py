@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from decimal import Decimal
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -112,24 +113,20 @@ class CommandRegistry:
         self.commands: list[dict[str, Any]] = []
         self._phrase_index: dict[str, dict[str, Any]] = {}
         self._templates: list[tuple[re.Pattern[str], dict[str, Any], bool]] = []
+        self._template_keys: set[str] = set()
         self.reload()
 
     def reload(self) -> None:
-        if not self.path.exists():
-            self.commands = []
-            self._phrase_index = {}
-            self._templates = []
-            return
-
-        with self.path.open("r", encoding="utf-8") as file:
-            data = json.load(file)
-
-        commands = data.get("commands", [])
+        commands: list[dict[str, Any]] = []
+        if self.path.exists():
+            with self.path.open("r", encoding="utf-8") as file:
+                commands = json.load(file).get("commands", [])
         if not isinstance(commands, list):
             raise ValueError(f"'commands' must be a list in {self.path}")
 
         phrase_index: dict[str, dict[str, Any]] = {}
         templates: list[tuple[re.Pattern[str], dict[str, Any], bool]] = []
+        template_keys: set[str] = set()
         for command in commands:
             if not isinstance(command, dict):
                 raise ValueError(f"Each command must be an object in {self.path}")
@@ -145,6 +142,7 @@ class CommandRegistry:
                         command,
                         "percent" in normalize_phrase(str(phrase)),
                     ))
+                    template_keys.add(normalized_template)
                     continue
                 normalized = normalize_phrase(str(phrase))
                 if not normalized:
@@ -171,8 +169,75 @@ class CommandRegistry:
                 toggle_text = (element.findtext("toggle") or "").strip().casefold()
                 state_variable = (element.findtext("state_variable") or "").strip()
                 index_text = (element.findtext("index") or "").strip()
-                if not name or not variable or not raw_value:
+                if not name or not variable:
                     continue
+                # Generated commands carry their exact phrases, metadata, and typed or parameterized value.
+                phrases = [p.text.strip() for p in element.findall("phrase") if p.text and p.text.strip()]
+                if phrases:
+                    value_element = element.find("value")
+                    if value_element is None:
+                        continue
+                    is_param = (value_element.get("param") or "").strip().casefold() in {"1", "true", "yes"}
+                    if is_param:
+                        range_min = value_element.get("min")
+                        range_max = value_element.get("max")
+                        if range_min is None or range_max is None:
+                            continue
+                        bounds = [
+                            coerce_number(Decimal(range_min)),
+                            coerce_number(Decimal(range_max)),
+                        ]
+                        value: Any = {"param": True, "range": bounds}
+                    else:
+                        if not raw_value:
+                            continue
+                        value_type = (value_element.get("type") or "").strip().casefold()
+                        if value_type == "boolean":
+                            value = {"true": True, "false": False}[raw_value.lower()]
+                        elif value_type in {"float", "double"}:
+                            value = float(raw_value)
+                        elif value_type == "char":
+                            value = raw_value
+                        else:
+                            value = int(raw_value)
+                    command: dict[str, Any] = {
+                        "name": name,
+                        "variable": variable,
+                        "value": value,
+                        "phrases": phrases,
+                        "delay": float(delay_text),
+                        "critical": critical_text in {"1", "true", "yes"},
+                        "toggle": toggle_text in {"1", "true", "yes"},
+                    }
+                    if is_param:
+                        command["range"] = value["range"]
+                    if state_variable:
+                        command["state_variable"] = state_variable
+                    indices_text = (element.findtext("indices") or "").strip()
+                    if indices_text:
+                        command["indices"] = [int(i) for i in indices_text.split()]
+                    elif index_text:
+                        command["indices"] = [int(index_text)]
+                    commands.append(command)
+                    for phrase in phrases:
+                        if "{value}" in phrase:
+                            normalized_template = normalize_phrase(phrase.replace("{value}", "VALUE"))
+                            escaped = re.escape(normalized_template).replace("value", r"(?P<value>.+)")
+                            templates.append((
+                                re.compile(rf"^{escaped}$"),
+                                command,
+                                "percent" in normalize_phrase(phrase),
+                            ))
+                            template_keys.add(normalized_template)
+                            continue
+                        normalized = normalize_phrase(phrase)
+                        if normalized:
+                            phrase_index.setdefault(normalized, command)
+                    continue
+
+                if not raw_value:
+                    continue
+
                 try:
                     value: Any = int(raw_value)
                 except ValueError:
@@ -258,6 +323,18 @@ class CommandRegistry:
         self.commands = commands
         self._phrase_index = phrase_index
         self._templates = templates
+        self._template_keys = template_keys
+
+    def has_phrase(self, phrase: str) -> bool:
+        """Return True if a literal phrase or {value} template is already registered."""
+        if "{value}" in phrase:
+            return normalize_phrase(phrase.replace("{value}", "VALUE")) in self._template_keys
+        normalized = normalize_phrase(phrase)
+        if not normalized:
+            return False
+        if normalized in self._phrase_index:
+            return True
+        return any(pattern.match(normalized) for pattern, _, _ in self._templates)
 
     @staticmethod
     def _add_flameout_group(phrase_index, name, phrases, aliases, enabled):

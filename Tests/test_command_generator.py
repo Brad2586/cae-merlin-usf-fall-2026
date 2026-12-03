@@ -1,4 +1,4 @@
-import json
+import xml.etree.ElementTree as ET
 import tempfile
 import unittest
 from pathlib import Path
@@ -12,6 +12,7 @@ class CommandGeneratorTests(unittest.TestCase):
         self.temporary_directory = tempfile.TemporaryDirectory()
         self.root = Path(self.temporary_directory.name)
         self.variables_path = self.root / "variables.xml"
+        self.mapping_path = self.root / "mapping.xml"
         self.commands_path = self.root / "voice_commands.json"
         self.variables_path.write_text(
             '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -31,10 +32,10 @@ class CommandGeneratorTests(unittest.TestCase):
             raw_value="335",
             phrases=["activate engine 5 fire malfunction"],
             variables_path=self.variables_path,
-            commands_path=self.commands_path,
+            mapping_path=self.mapping_path,
         )
 
-        registry = CommandRegistry(self.commands_path)
+        registry = CommandRegistry(self.commands_path, self.mapping_path)
         self.assertEqual(
             registry.match("Activate engine 5 fire malfunction!"),
             {
@@ -59,14 +60,14 @@ class CommandGeneratorTests(unittest.TestCase):
             dimensions=[4],
             indices=[2],
             variables_path=self.variables_path,
-            commands_path=self.commands_path,
+            mapping_path=self.mapping_path,
         )
 
         xml = self.variables_path.read_text(encoding="utf-8")
         self.assertIn('name="TEST.FAILURES"', xml)
         self.assertIn('dims="4"', xml)
 
-        output = CommandRegistry(self.commands_path).match("enable test failure")
+        output = CommandRegistry(self.commands_path, self.mapping_path).match("enable test failure")
         self.assertEqual(output["parameters_values"], [True])
         self.assertEqual(
             output["parameters_meta"],
@@ -80,7 +81,7 @@ class CommandGeneratorTests(unittest.TestCase):
             "raw_value": "1",
             "phrases": ["set test"],
             "variables_path": self.variables_path,
-            "commands_path": self.commands_path,
+            "mapping_path": self.mapping_path,
         }
         add_command(**arguments)
         arguments.update(name="Second", raw_value="2", phrases=["Set test!"])
@@ -88,8 +89,8 @@ class CommandGeneratorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "already belongs"):
             add_command(**arguments)
 
-        data = json.loads(self.commands_path.read_text(encoding="utf-8"))
-        self.assertEqual(len(data["commands"]), 1)
+        self.assertEqual(len(ET.parse(self.mapping_path).findall("command")), 1)
+        self.assertEqual(self.commands_path.read_text(), '{"commands": []}\n')
 
     def test_mapping_commands_use_fast_runtime_path(self):
         mapping_path = self.root / "mapping.xml"
@@ -197,6 +198,39 @@ class CommandGeneratorTests(unittest.TestCase):
                 "state_variable": None,
             },
         )
+
+    def test_mapping_loads_without_legacy_json_and_detects_legacy_conflicts(self):
+        missing_json = self.root / "missing_voice_commands.json"
+        add_command(
+            name="Activate Engine 5 Fire",
+            variable="MALF_IF.TOGGLE_REQ",
+            raw_value="335",
+            phrases=["activate engine 5 fire malfunction"],
+            variables_path=self.variables_path,
+            mapping_path=self.mapping_path,
+            commands_path=missing_json,
+        )
+        registry = CommandRegistry(missing_json, mapping_path=self.mapping_path)
+        self.assertEqual(
+            registry.match("activate engine 5 fire malfunction")["parameters_values"],
+            [335],
+        )
+
+        self.commands_path.write_text(
+            '{"commands": [{"name": "Legacy", "variable": "MALF_IF.TOGGLE_REQ", '
+            '"value": 336, "phrases": ["legacy fire phrase"]}]}\n',
+            encoding="utf-8",
+        )
+        with self.assertRaisesRegex(ValueError, "already belongs"):
+            add_command(
+                name="Duplicate Legacy",
+                variable="MALF_IF.TOGGLE_REQ",
+                raw_value="337",
+                phrases=["Legacy fire phrase!"],
+                variables_path=self.variables_path,
+                mapping_path=self.mapping_path,
+                commands_path=self.commands_path,
+            )
 
 
 if __name__ == "__main__":

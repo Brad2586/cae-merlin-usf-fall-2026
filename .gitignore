@@ -50,3 +50,4 @@ randomOutput.txt
 .gitconfig
 .gitattributes copy
 .gitignore copy
+last-build.bin
