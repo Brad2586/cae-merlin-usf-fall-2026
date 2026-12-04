@@ -20,5 +20,7 @@
   <variable name="MODE_IF.AIRSPD_FRZ_REQ" type="int32" common_name="Airspeed Freeze Request" />
   <variable name="MODE_IF.FUEL_FRZ_REQ"  type="int32" common_name="Fuel Freeze Request" />
   <variable name="MODE_IF.ATT_FRZ_REQ"   type="int32" common_name="Attitude Freeze Request" />
+  <variable name="MODE_IF.BEARING"   type="int32" common_name="Bearing Request" />
+
 
 </variables>

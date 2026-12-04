@@ -1,6 +1,5 @@
-<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<?xml version='1.0' encoding='utf-8'?>
 <mappings>
-
     <!-- Engine fire / flameout. Each flag is one element of MALF.FLAME_OUT. -->
     <command>
         <name>Activate Engine 1 Fire Malfunction</name>
@@ -20,9 +19,8 @@
         <action>disable</action>
         <value>0</value>
         <index>0</index>
-        <time>5</time>
+        <time>0</time>
     </command>
-
     <command>
         <name>Activate Engine 2 Fire Malfunction</name>
         <variable>MALF.FLAME_OUT</variable>
@@ -31,7 +29,7 @@
         <action>enable</action>
         <value>1</value>
         <index>1</index>
-        <time>5</time>
+        <time>3</time>
     </command>
     <command>
         <name>Deactivate Engine 2 Fire Malfunction</name>
@@ -43,7 +41,6 @@
         <index>1</index>
         <time>0</time>
     </command>
-
     <command>
         <name>Activate Engine 3 Fire Malfunction</name>
         <variable>MALF.FLAME_OUT</variable>
@@ -52,7 +49,7 @@
         <action>enable</action>
         <value>1</value>
         <index>2</index>
-        <time>0</time>
+        <time>3</time>
     </command>
     <command>
         <name>Deactivate Engine 3 Fire Malfunction</name>
@@ -64,7 +61,6 @@
         <index>2</index>
         <time>0</time>
     </command>
-
     <command>
         <name>Activate Engine 4 Fire Malfunction</name>
         <variable>MALF.FLAME_OUT</variable>
@@ -73,7 +69,7 @@
         <action>enable</action>
         <value>1</value>
         <index>3</index>
-        <time>0</time>
+        <time>3</time>
     </command>
     <command>
         <name>Deactivate Engine 4 Fire Malfunction</name>
@@ -85,7 +81,6 @@
         <index>3</index>
         <time>0</time>
     </command>
-
     <!-- Regular engine malfunctions. These send the instructor toggle codes. -->
     <command>
         <name>Activate Engine 1 Malfunction</name>
@@ -94,7 +89,7 @@
         <alias>ENGINE_1_MALF</alias>
         <action>enable</action>
         <value>331</value>
-        <time>0.3</time>
+        <time>2</time>
     </command>
     <command>
         <name>Deactivate Engine 1 Malfunction</name>
@@ -103,9 +98,8 @@
         <alias>ENGINE_1_MALF</alias>
         <action>disable</action>
         <value>331</value>
-        <time>0.3</time>
+        <time>0</time>
     </command>
-
     <command>
         <name>Activate Engine 2 Malfunction</name>
         <variable>MALF_IF.TOGGLE_REQ</variable>
@@ -113,7 +107,7 @@
         <alias>ENGINE_2_MALF</alias>
         <action>enable</action>
         <value>332</value>
-        <time>0.3</time>
+        <time>2</time>
     </command>
     <command>
         <name>Deactivate Engine 2 Malfunction</name>
@@ -124,7 +118,6 @@
         <value>332</value>
         <time>0.3</time>
     </command>
-
     <command>
         <name>Activate Engine 3 Malfunction</name>
         <variable>MALF_IF.TOGGLE_REQ</variable>
@@ -132,7 +125,7 @@
         <alias>ENGINE_3_MALF</alias>
         <action>enable</action>
         <value>333</value>
-        <time>0.3</time>
+        <time>2</time>
     </command>
     <command>
         <name>Deactivate Engine 3 Malfunction</name>
@@ -143,7 +136,6 @@
         <value>333</value>
         <time>0.3</time>
     </command>
-
     <command>
         <name>Activate Engine 4 Malfunction</name>
         <variable>MALF_IF.TOGGLE_REQ</variable>
@@ -151,7 +143,7 @@
         <alias>ENGINE_4_MALF</alias>
         <action>enable</action>
         <value>334</value>
-        <time>0.3</time>
+        <time>2</time>
     </command>
     <command>
         <name>Deactivate Engine 4 Malfunction</name>
@@ -162,7 +154,6 @@
         <value>334</value>
         <time>0.3</time>
     </command>
-
     <!-- Total freeze -->
     <command>
         <name>Enable Total Freeze</name>
@@ -180,7 +171,6 @@
         <action>disable</action>
         <value>0</value>
     </command>
-
     <!-- Altitude Freeze -->
     <command>
         <name>Enable Altitude Freeze</name>
@@ -198,7 +188,6 @@
         <action>disable</action>
         <value>0</value>
     </command>
-
     <!-- Flight Freeze -->
     <command>
         <name>Enable Flight Freeze</name>
@@ -216,7 +205,6 @@
         <action>disable</action>
         <value>0</value>
     </command>
-
     <!-- Position Freeze -->
     <command>
         <name>Enable Position Freeze</name>
@@ -234,7 +222,6 @@
         <action>disable</action>
         <value>0</value>
     </command>
-
     <!-- Heading Freeze -->
     <command>
         <name>Enable Heading Freeze</name>
@@ -252,7 +239,6 @@
         <action>disable</action>
         <value>0</value>
     </command>
-
     <!-- Airspeed Freeze -->
     <command>
         <name>Enable Airspeed Freeze</name>
@@ -270,7 +256,6 @@
         <action>disable</action>
         <value>0</value>
     </command>
-
     <!-- Fuel Freeze -->
     <command>
         <name>Enable Fuel Freeze</name>
@@ -288,7 +273,6 @@
         <action>disable</action>
         <value>0</value>
     </command>
-
     <!-- Attitude Freeze -->
     <command>
         <name>Enable Attitude Freeze</name>
@@ -310,5 +294,17 @@
         <index>0</index>
         <time>0.3</time>
     </command>
-
+    <!-- <command>
+        <name>Engine 9 Fire Malfunction</name>
+        <variable>MALF_IF.TOGGLE_REQ</variable>
+        <value type="int32">339</value>
+        <phrase>Activate Engine 9 Fire Malfunction</phrase>
+    </command> -->
+    <command>
+        <name>Set Bearing</name>
+        <variable>MODE_IF.BEARING</variable>
+        <common_name>Set Bearing</common_name>
+        <alias>BEARING</alias>
+        <action>set</action>
+    </command>
 </mappings>
