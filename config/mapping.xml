@@ -294,12 +294,6 @@
         <index>0</index>
         <time>0.3</time>
     </command>
-    <!-- <command>
-        <name>Engine 9 Fire Malfunction</name>
-        <variable>MALF_IF.TOGGLE_REQ</variable>
-        <value type="int32">339</value>
-        <phrase>Activate Engine 9 Fire Malfunction</phrase>
-    </command> -->
     <command>
         <name>Set Bearing</name>
         <variable>MODE_IF.BEARING</variable>
