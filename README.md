@@ -18,7 +18,7 @@
 ## Features
 
 - 🎤 **Wake Word Detection** — Say `"Merlin"` to activate voice recording
-- 🔇 **Silence Detection** — Automatically stops recording after ~0.3s of quiet
+- 🔇 **Silence Detection** — Automatically stops recording after ~0.75s of quiet
 - 📝 **Speech-to-Text** — Converts spoken commands using OpenAI Whisper (`faster-whisper`)
 - 🧠 **LLM Command Parsing** — Processes commands via RedPajama for understanding and execution
 - 🔌 **TCP Communication** — Sends parsed instructions to a C# host for real-time simulator updates
@@ -200,7 +200,7 @@ read-back confirmation for every Set Variable operation.
    ```
 3. After ~0.75 seconds of silence, the program processes the command
 4. The command is parsed by the LLM and sent to the ISS host for execution
-5. To close: Use the command: "Merlin, Close the Program"`
+5. To close: Use the command: "Merlin, Close the Program"
 
 After the wake word is detected, Merlin waits up to five seconds for the
 command to begin. You may pause between saying **"Merlin"** and the command.
@@ -304,7 +304,7 @@ For production or public release, it is recommended to **build a custom wake wor
 ### Suggested Improvements
 - [ ] Clearing Approach Variables, The Strict Model currently sends an empty string to each of the variables for the "Clear Approach" command, but the code cannot currently accept this input. 
 - [x] Add a slight sliding audio buffer for the first word after the wake word.
-- [ ] Add ability to pull data from the ISS Host. 
+- [x] Add ability to pull data from the ISS Host (state is read before every write).
 
 ### Accuracy Improvement 
 - [ ] Use A Larger LLM Model, currently using 3B (Base Version Suggested for LoRA Training)
