@@ -18,7 +18,7 @@
 ## Features
 
 - 🎤 **Wake Word Detection** — Say `"Merlin"` to activate voice recording
-- 🔇 **Silence Detection** — Automatically stops recording after ~0.3s of quiet
+- 🔇 **Silence Detection** — Automatically stops recording after ~0.75s of quiet
 - 📝 **Speech-to-Text** — Converts spoken commands using OpenAI Whisper (`faster-whisper`)
 - 🧠 **LLM Command Parsing** — Processes commands via RedPajama for understanding and execution
 - 🔌 **TCP Communication** — Sends parsed instructions to a C# host for real-time simulator updates
@@ -108,7 +108,8 @@ pip install faster-whisper
 pip install numpy pyaudio webrtcvad openwakeword peft transformers==4.47.1
 pip install torch==2.5.1+cu121 torchvision==0.20.1+cu121 torchaudio==2.5.1+cu121 --index-url https://download.pytorch.org/whl/cu121
 pip install llama-cpp-python --extra-index-url https://abetlen.github.io/llama-cpp-python/whl/cu121
-```
+pip install datasets
+pip install bitsandbytes
 > ⚠️ Ensure model file paths in the program match the locations where you placed the downloaded models.
 
 **Option 2: Virtual Environment Download**
@@ -198,7 +199,7 @@ read-back confirmation for every Set Variable operation.
    ```
 3. After ~0.75 seconds of silence, the program processes the command
 4. The command is parsed by the LLM and sent to the ISS host for execution
-5. To close: Use the command: "Merlin, Close the Program"`
+5. To close: Use the command: "Merlin, Close the Program"
 
 After the wake word is detected, Merlin waits up to five seconds for the
 command to begin. You may pause between saying **"Merlin"** and the command.
@@ -302,9 +303,9 @@ For production or public release, it is recommended to **build a custom wake wor
 ### Suggested Improvements
 - [ ] Clearing Approach Variables, The Strict Model currently sends an empty string to each of the variables for the "Clear Approach" command, but the code cannot currently accept this input. 
 - [x] Add a slight sliding audio buffer for the first word after the wake word.
-- [ ] Add ability to pull data from the ISS Host. 
+- [x] Add ability to pull data from the ISS Host (state is read before every write).
 
-### Accuracy Improvement 
+### Accuracy Improgit checkout Christianement 
 - [ ] Use A Larger LLM Model, currently using 3B (Base Version Suggested for LoRA Training)
 - [ ] Use A Larger Whisper Model
 - [ ] Generate more training dataset lines - Currently use ~2500-3000
